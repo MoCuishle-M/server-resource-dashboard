@@ -224,6 +224,20 @@ test("D1 ingest authenticates, merges repeat uploads and keeps the newest snapsh
     assert.equal(result.machines.length, 2);
     assert.equal(result.fleet.observed, 24);
     assert.equal(result.groupHeatmap.length, 1);
+
+    const contact = { ...admin, role: "contact" as const, groupId: "a" };
+    for (const scope of [null, "exclusive", "shared-workday", "shared-all"]) {
+      const scoped = new URL(url);
+      if (scope !== null) scoped.searchParams.set("scope", scope);
+      const contactResult = await readUsage(db, state, contact, scoped, now);
+      assert(!JSON.stringify(contactResult).includes(hidden.id));
+      assert.deepEqual(contactResult.machineTrend, []);
+      assert.deepEqual(contactResult.groupHeatmap, []);
+      if (scope === null || scope === "exclusive") {
+        assert.deepEqual(contactResult.machines.map(machine => machine.id), [resource.id]);
+        assert.equal(contactResult.fleet.observed, 16);
+      }
+    }
     const details = await readUsage(db, state, admin,
       new URL(`https://test.invalid/?start=${day}&end=${day}&group=a&machine=${resource.id}`), now);
     assert.equal(details.machineTrend[36].observed, 16);
@@ -234,13 +248,13 @@ test("D1 ingest authenticates, merges repeat uploads and keeps the newest snapsh
   }
 });
 
-test("NPU usage denies every non-admin role for default and scoped requests before reading telemetry", async () => {
+test("NPU usage denies guests and members for default and scoped requests before reading telemetry", async () => {
   const { emptyState } = await import("../lib/domain");
   const db = { batch: () => { throw new Error("Unauthorized request must not query telemetry"); } } as unknown as D1Database;
   for (const scope of [null, "exclusive", "shared-workday", "shared-all"]) {
     const url = new URL(`https://test.invalid/?start=${day}&end=${day}&group=a&machine=${resource.id}`);
     if (scope !== null) url.searchParams.set("scope", scope);
-    for (const role of ["visitor", "contact", "member"] as const) {
+    for (const role of ["visitor", "member"] as const) {
       const actor = role === "visitor" ? { ...admin, role, userId: "", email: "", displayName: "访客" } : { ...admin, role };
       await assert.rejects(readUsage(db, emptyState(), actor, url, now), { status: 403 });
     }

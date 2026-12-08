@@ -2,10 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import { chinaDate } from "@/lib/domain";
-import { liveLocation, liveView, readLiveCards, type CardState, type LiveView } from "@/lib/npu-live";
-import { minuteMs, type NpuAnalysis, type NpuDay, type NpuLatest } from "@/lib/npu-usage";
-import { resourceStatusLabels } from "@/lib/resource-policy";
+import { liveLocation, liveView, readLiveCards, type CardState, type FleetSnapshot, type LiveView, type liveHistory } from "@/lib/npu-live";
+import { minuteMs, type NpuDay, type NpuLatest } from "@/lib/npu-usage";
+import { canViewNpuFleet, canViewNpuUsage, resourceStatusLabels } from "@/lib/resource-policy";
 import type { PublicState, Resource } from "@/lib/types";
 import "./npu-live.css";
 
@@ -29,7 +28,7 @@ function CardStrip({cards}: {cards: CardState[]}) {
 
 const gapLabels = { missing: "排期内缺样", outside: "无本组排期", pending: "待同步" };
 
-function History({values, mean, gaps, sampledThrough}: Pick<LiveView["machines"][number], "values" | "mean" | "gaps"> & {
+function History({values, mean, gaps, sampledThrough}: ReturnType<typeof liveHistory> & {
   sampledThrough: number;
 }) {
   const missing = gaps.filter(gap => gap === "missing").length;
@@ -174,6 +173,7 @@ export default function NpuLiveOverview({state, demo, groupId, onDetail}: {
   const error = failure?.group === groupId ? failure.message : "";
   const count = rows.filter(r=>r.status==="idle"&&!r.shared).length;
   const reportCounts = !rows.length || rows.some(r => r.cards.some(card => card !== "unknown"));
+  const showUsage = canViewNpuUsage(state.actor);
   return <section className="panel npu-live-panel" aria-labelledby="npu-live-title">
     <div className="npu-live-header">
       <h2 id="npu-live-title">当前用机</h2>
@@ -190,14 +190,15 @@ export default function NpuLiveOverview({state, demo, groupId, onDetail}: {
         </dl>
         {!rows.length?<p className="npu-live-muted">本组当前没有生效的日常排期。</p>:
           <div className="npu-live-scroll"><table>
-            <thead><tr><th scope="col">机器</th><th scope="col">可用状态</th><th scope="col">空闲卡</th><th scope="col">本组可用至</th><th scope="col">近 1 小时卡占用</th><th scope="col">样本时间</th></tr></thead>
+            <thead><tr><th scope="col">机器</th><th scope="col">可用状态</th><th scope="col">空闲卡</th><th scope="col">本组可用至</th>{showUsage && <th scope="col">近 1 小时卡占用</th>}<th scope="col">样本时间</th></tr></thead>
             <tbody>{rows.map(r=><tr key={r.id}>
               <th scope="row"><button type="button" className="text-button" onClick={()=>onDetail(r.id)}>{r.ip||"查看机器"}</button>
                 <small>柜 {locationNumber(r.rack)} · {r.slot===null?"节点未登记":`节点 ${locationNumber(r.slot)}`}</small></th>
               <td><span className={`npu-live-state npu-live-state-${r.status}`}>{stateText[r.status]}</span>{(r.reason||r.shared)&&<small>{[r.reason,r.shared?"当前共用":""].filter(Boolean).join(" · ")}</small>}</td>
               <td>{r.idle==null?"未知":`${r.idle} / ${r.expected}`}{!!r.cards.length && <CardStrip cards={r.cards}/>}</td>
               <td>{timestamp(r.until)}<small>还有 {Math.ceil((r.until - now) / minuteMs)} 分钟</small></td>
-              <td><History values={r.values} mean={r.mean} gaps={r.gaps} sampledThrough={view.now}/></td>
+              {showUsage && <td>{r.values && r.gaps &&
+                <History values={r.values} mean={r.mean ?? null} gaps={r.gaps} sampledThrough={view.now}/>}</td>}
               <td>{r.sampledAt===null?<span className="npu-live-muted">未收到样本</span>:timestamp(r.sampledAt)}</td>
             </tr>)}</tbody>
           </table></div>}
@@ -205,8 +206,6 @@ export default function NpuLiveOverview({state, demo, groupId, onDetail}: {
     </div>}
   </section>;
 }
-
-type FleetSnapshot = NonNullable<NpuAnalysis["machines"][number]["snapshot"]>;
 
 function demoFleetLatest(state: PublicState, now: number) {
   const latest = new Map<string, FleetSnapshot>(demoSamples(state, now).latest.map(row =>
@@ -218,8 +217,7 @@ function demoFleetLatest(state: PublicState, now: number) {
       expected: 8,
       at: now - (i % 7 === 6 ? 9 : 1) * minuteMs,
       cards: Array.from({length: 8}, (_, card) => ({
-        key: `${card}-0`, state: i % 11 === 3 && card === 0 ? "fault" : card < occupied ? "active" : "idle",
-        util: null, hbm: null,
+        state: i % 11 === 3 && card === 0 ? "fault" : card < occupied ? "active" : "idle",
       })),
     });
   });
@@ -245,7 +243,7 @@ export function NpuFleetOverview({state, demo, onDetail}: {
   const [data, setData] = useState<{now: number; latest: Map<string, FleetSnapshot>} | null>(null);
   const [error, setError] = useState(false);
   const [expandedRack, setExpandedRack] = useState<number | null>(null);
-  const allowed = state.actor.role === "admin";
+  const allowed = canViewNpuFleet(state.actor);
   useEffect(() => {
     if (!allowed) return;
     const controller = new AbortController();
@@ -256,12 +254,11 @@ export function NpuFleetOverview({state, demo, onDetail}: {
         if (demo) {
           setData({now, latest: demoFleetLatest(state, now)});
         } else {
-          const day = chinaDate(new Date(now));
-          const response = await fetch(`/api/npu-usage?start=${day}&end=${day}`, {signal: controller.signal, cache:"no-store"});
+          const response = await fetch("/api/npu-live/fleet", {signal: controller.signal, cache:"no-store"});
           if (!response.ok) throw new Error("无法读取 NPU 状态");
-          const analysis: NpuAnalysis = await response.json();
+          const snapshots: {id: string; snapshot: FleetSnapshot}[] = await response.json();
           if (controller.signal.aborted) return;
-          setData({now: Date.now(), latest: new Map(analysis.machines.flatMap(({id, snapshot}) => snapshot ? [[id, snapshot]] : []))});
+          setData({now: Date.now(), latest: new Map(snapshots.map(({id, snapshot}) => [id, snapshot]))});
         }
         setError(false);
       } catch {
