@@ -7,6 +7,19 @@
 .npu-kpis span, .npu-cards small { color: #526a7c; font-size: 13px; }
 .npu-kpis strong { display: block; margin-top: 6px; font-size: 25px; color: #173847; }
 .npu-panel h2, .npu-detail h3 { margin: 0 0 10px; }
+.npu-view-tabs { display: flex; gap: 4px; justify-self: start; max-width: 100%; flex-wrap: wrap; padding: 4px; border: 1px solid #dce5eb; border-radius: 9px; background: #eef3f6; }
+.npu-view-tabs button { min-height: 36px; padding: 6px 15px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #435d72; font: inherit; cursor: pointer; }
+.npu-view-tabs button:hover { background: #f7fafc; }
+.npu-view-tabs button[aria-selected="true"] { border-color: #d7e2e8; background: #fff; color: #173847; font-weight: 650; }
+.npu-view-tabs button:focus-visible { outline: 2px solid #11796b; outline-offset: 1px; }
+.npu-scope { display: grid; gap: 14px; }
+.npu-scope-header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; justify-content: space-between; }
+.npu-scope-header h2 { margin-bottom: 4px; }
+.npu-scope-header .npu-legend, .npu-scope-ranking h3, .npu-detail h4 { margin: 0; }
+.npu-scope-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+.npu-scope-ranking h3 { margin-bottom: 8px; }
+.npu-usage-notes summary { cursor: pointer; }
+.npu-usage-notes dl { margin-top: 14px; }
 .npu-legend, .npu-empty { margin: 0 0 8px; color: #536a7d; font-size: 13px; }
 .npu-metric-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px 24px; margin: 0; font-size: 13px; }
 .npu-metric-notes dt { margin-bottom: 4px; color: #173847; font-weight: 700; }

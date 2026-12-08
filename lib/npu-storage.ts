@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DomainError } from "./domain";
 import { analyzeUsage, dayMs, minuteMs, usageRange, type MinuteSample, type NpuCard } from "./npu-usage";
+import { isUsageScope, routineUsageBooking } from "./npu-usage-scope";
 import { shiftDate } from "./schedule";
 import { canViewNpuUsage, visibleResourceState } from "./resource-policy";
 import type { Actor, Resource, State } from "./types";
@@ -113,6 +114,13 @@ export async function readUsage(db: D1Database, state: State, actor: Actor, url:
   if (!canViewNpuUsage(actor)) throw new DomainError(403, "当前账号无权查看 NPU 使用分析");
   const visibleState = visibleResourceState(state, actor);
   const range = usageRange(url.searchParams.get("start") ?? "", url.searchParams.get("end") ?? "", now);
+  const scopeParam = url.searchParams.get("scope");
+  if (scopeParam !== null && !isUsageScope(scopeParam)) throw new DomainError(400, "无效的统计口径");
+  const scope = scopeParam === null ? undefined : {
+    scope: scopeParam,
+    // Classify before redaction, then aggregate only the resources visible to this actor.
+    routineBookingIds: new Set(state.bookings.filter(routineUsageBooking(state.requests)).map(booking => booking.id)),
+  };
   const [days, latest, sampled] = await db.batch([
     db.prepare("SELECT resource_id, day, expected, samples FROM npu_days WHERE id >= ? AND id < ?")
       .bind(`${range.startDay}/`, `${shiftDate(range.endDay, 1)}/`),
@@ -133,5 +141,6 @@ export async function readUsage(db: D1Database, state: State, actor: Actor, url:
     url.searchParams.get("group") ?? "",
     url.searchParams.get("machine") ?? "",
     new Set(sampledRows.map(row => row.resource_id)),
+    scope,
   );
 }
