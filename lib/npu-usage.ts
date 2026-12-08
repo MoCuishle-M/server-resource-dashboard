@@ -1,4 +1,5 @@
 import { bookingAvailability } from "./priority";
+import { scopedUsageSpans, type UsageScope, type UsageSpan } from "./npu-usage-scope";
 import { shiftDate } from "./schedule";
 import type { State } from "./types";
 
@@ -32,7 +33,7 @@ function totals() {
   return { expected: 0, observed: 0, occupied: 0, computeCount: 0, computeSum: 0, shared: 0, sharedObserved: 0, sharedOccupied: 0 };
 }
 type Totals = ReturnType<typeof totals>;
-type Span = { start: number; end: number; groups: string[] };
+export type UsageScopeOptions = { scope: UsageScope; routineBookingIds: ReadonlySet<string> };
 
 function add(out: Totals, expected: number, minutes: number, sample?: MinuteSample, shared = false) {
   out.expected += expected * minutes;
@@ -49,7 +50,7 @@ function add(out: Totals, expected: number, minutes: number, sample?: MinuteSamp
   }
 }
 
-function effectiveSpans(state: Pick<State, "bookings">, resource: State["resources"][number], range: UsageRange): Span[] {
+function effectiveSpans(state: Pick<State, "bookings">, resource: State["resources"][number], range: UsageRange): UsageSpan[] {
   const bookings = state.bookings.filter(b => b.resourceId === resource.id &&
     (b.status === "scheduled" || b.status === "released") &&
     Date.parse(b.startAt) < range.end && Date.parse(b.endAt) > range.start);
@@ -71,7 +72,7 @@ function effectiveSpans(state: Pick<State, "bookings">, resource: State["resourc
   }
   const boundaries = [...changes.keys()].sort((a, b) => a - b);
   const active = new Map<string, number>();
-  const spans: Span[] = [];
+  const spans: UsageSpan[] = [];
   boundaries.forEach((start, i) => {
     for (const [groupId, delta] of changes.get(start)!) {
       const count = (active.get(groupId) ?? 0) + delta;
@@ -94,6 +95,7 @@ export function analyzeUsage(
   selectedGroup = "",
   selectedResource = "",
   previouslySampled?: ReadonlySet<string>,
+  scope?: UsageScopeOptions,
 ) {
   const resources = new Map(state.resources.map(resource => [resource.id, resource]));
   const sampledDays = days.filter(day => Object.keys(day.samples).length > 0);
@@ -126,7 +128,8 @@ export function analyzeUsage(
     const retired = resource.hidden || resource.deleted;
     if (retired && !sampledResources.has(resourceId)) continue;
     const machine = totals();
-    const spans = effectiveSpans(state, resource, range);
+    const spans = scope ? scopedUsageSpans(state.bookings, resource, range.start, range.end, scope) : effectiveSpans(state, resource, range);
+    if (scope && !spans.length) continue;
     const heatmap = selectedGroup && spans.some(span => span.groups.includes(selectedGroup))
       ? buckets.map(totals) : null;
     const trend = selectedResource === resource.id ? buckets.map(totals) : null;
@@ -135,20 +138,31 @@ export function analyzeUsage(
       const data = dayData.get(`${resource.id}/${day}`);
       // Retired machines contribute coverage only on days with samples.
       if (retired && (!data || Object.keys(data.samples).length === 0)) continue;
+      const workday = scope?.scope === "shared-workday";
+      const weekday = new Date(dayStart + 8 * 3600000).getUTCDay();
+      if (workday && (weekday === 0 || weekday === 6)) continue;
       const expected = data?.expected ?? host.expected;
-      const limit = Math.min(dayStart + dayMs, range.end);
-      for (let start = dayStart, minute = 0; start < limit; start += minuteMs, minute++) {
+      const firstMinute = workday ? 9 * 60 : 0;
+      const limit = Math.min(dayStart + (workday ? 18 * 3600000 : dayMs), range.end);
+      for (let start = dayStart + firstMinute * minuteMs, minute = firstMinute; start < limit; start += minuteMs, minute++) {
         const end = Math.min(start + minuteMs, limit);
         const sample = data?.samples[minute];
         const duration = (end - start) / minuteMs;
         const bucket = Math.floor((start - range.start) / bucketMs);
-        add(machine, expected, duration, sample);
-        if (trend) add(trend[bucket], expected, duration, sample);
+        if (!scope) {
+          add(machine, expected, duration, sample);
+          if (trend) add(trend[bucket], expected, duration, sample);
+        }
         while (spanIndex < spans.length && spans[spanIndex].end <= start) spanIndex++;
         for (let i = spanIndex; i < spans.length && spans[i].start < end; i++) {
           const span = spans[i];
           const overlap = (Math.min(span.end, end) - Math.max(span.start, start)) / minuteMs;
           const shared = span.groups.length > 1;
+          if (scope) {
+            // Count a machine minute once at fleet level, even when attributed to several groups.
+            add(machine, expected, overlap, sample, shared);
+            if (trend) add(trend[bucket], expected, overlap, sample, shared);
+          }
           for (const id of span.groups) {
             const group = groups.get(id);
             if (group) add(group, expected, overlap, sample, shared);
@@ -160,6 +174,7 @@ export function analyzeUsage(
         }
       }
     }
+    if (scope && !machine.expected) continue;
     for (const key of Object.keys(fleet) as (keyof Totals)[]) fleet[key] += machine[key];
     const snapshot = !retired && host.snapshot ? { ...host.snapshot, expected: host.expected } : null;
     machineRows.push({ id: resource.id, name: resource.name, ...machine, snapshot });

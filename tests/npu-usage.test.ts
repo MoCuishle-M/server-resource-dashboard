@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { Miniflare } from "miniflare";
-import { analyzeUsage, minuteMs, usageRange } from "../lib/npu-usage";
+import { analyzeUsage, minuteMs, usageRange, type NpuDay } from "../lib/npu-usage";
+import { routineUsageBooking } from "../lib/npu-usage-scope";
 import { authorizeCollector, readCollectorPayload, readUsage, saveUsage } from "../lib/npu-storage";
 import type { Actor, Booking, Group, Resource } from "../lib/types";
 
@@ -44,6 +45,37 @@ test("shared observations count for each group while same-group duplicates and f
   assert.equal(result.groupHeatmap[0].values[36].sharedOccupied, 4);
   assert.deepEqual(result.groupTrend[36], result.groupHeatmap[0].values[36]);
   assert.equal(result.machineTrend[36].observed, 24);
+});
+
+test("scoped usage removes standalone overlaps and clips shared workdays to Beijing 09:00–18:00", () => {
+  const friday = "2026-11-13", saturday = "2026-11-14";
+  const onDay = (date: string, minute: number) => new Date(Date.parse(`${date}T00:00:00+08:00`) + minute * minuteMs).toISOString();
+  const regular = (id: string, group: string, date: string, from: number, to: number) => ({
+    ...booking(id, group, from, to), startAt: onDay(date, from), endAt: onDay(date, to),
+    purpose: "蓝区 A5 02 柜白天按需用机",
+  });
+  const state = { resources: [resource], groups, bookings: [
+    regular("day-a", "a", friday, 539, 1081), regular("day-b", "b", friday, 541, 542),
+    { ...booking("standalone", "c", 540, 541), startAt: onDay(friday, 540), endAt: onDay(friday, 541) },
+    regular("weekend", "a", saturday, 540, 541),
+    { ...booking("cancelled", "c", 541, 542), startAt: onDay(friday, 541), endAt: onDay(friday, 542), status: "cancelled" as const },
+  ] };
+  const routineBookingIds = new Set(state.bookings.filter(routineUsageBooking([])).map(row => row.id));
+  const days: NpuDay[] = [{ resourceId: resource.id, day: friday, expected: 8,
+    samples: { 539: [8, 2, 8, 200], 540: [8, 8, 8, 800], 541: [8, 4, 8, 400], 1080: [8, 5, 8, 500] } },
+  { resourceId: resource.id, day: saturday, expected: 8, samples: { 540: [8, 6, 8, 600] } }];
+  const range = usageRange(friday, saturday, Date.parse(onDay(saturday, 1440)));
+  const aggregate = (scope: "exclusive" | "shared-workday" | "shared-all") =>
+    analyzeUsage(state, days, [], range, "a", resource.id, undefined, { scope, routineBookingIds });
+  const exclusive = aggregate("exclusive"), workday = aggregate("shared-workday"), full = aggregate("shared-all");
+  assert.deepEqual([exclusive.fleet.expected, exclusive.fleet.observed, exclusive.fleet.computeSum], [8, 8, 800]);
+  assert.equal(exclusive.groups[2].occupied, 8);
+  assert.deepEqual([workday.fleet.expected, workday.fleet.observed, workday.fleet.occupied], [539 * 8, 8, 4]);
+  assert.deepEqual(workday.groups.slice(0, 2).map(group => group.occupied), [4, 4]);
+  assert.equal(workday.groupTrend[9].observed, 8);
+  assert.equal(workday.machineTrend[24 + 9].expected, 0);
+  assert.deepEqual([full.fleet.expected, full.fleet.observed, full.fleet.occupied], [542 * 8, 32, 17]);
+  assert.equal(full.machineTrend[24 + 9].observed, 8);
 });
 
 test("registered replacements are pending, and hidden or deleted hosts count only on sampled days", () => {
@@ -192,26 +224,26 @@ test("D1 ingest authenticates, merges repeat uploads and keeps the newest snapsh
     assert.equal(result.machines.length, 2);
     assert.equal(result.fleet.observed, 24);
     assert.equal(result.groupHeatmap.length, 1);
-    const contact = { ...admin, role: "contact" as const, groupId: "a" };
-    const visible = await readUsage(db, state, contact, url, now);
-    assert.deepEqual(visible.machines.map(machine => machine.id), [resource.id]);
-    assert.equal(visible.fleet.observed, 16);
-    assert.equal(visible.groups[1].expected, 0);
-    assert.deepEqual(visible.groupHeatmap, []);
-    assert.deepEqual(visible.machineTrend, []);
-    const visitor: Actor = { userId: "", email: "", displayName: "访客", role: "visitor", groupId: "", employeeId: "" };
-    const publicResult = await readUsage(db, state, visitor, url, now);
-    assert.deepEqual(publicResult, visible);
-    assert(!JSON.stringify(publicResult).includes(hidden.id));
-    const publicDetails = await readUsage(db, state, visitor,
+    const details = await readUsage(db, state, admin,
       new URL(`https://test.invalid/?start=${day}&end=${day}&group=a&machine=${resource.id}`), now);
-    assert.equal(publicDetails.machineTrend[36].observed, 16);
-    assert.equal(publicDetails.groupTrend[36].occupied, 4);
-    assert.deepEqual(publicDetails.groupHeatmap.map(machine => machine.id), [resource.id]);
-    assert.equal(publicDetails.machines[0].snapshot?.at, sample.snapshot.at);
-    await assert.rejects(readUsage(db, state, { ...admin, role: "member" }, url, now), { status: 403 });
+    assert.equal(details.machineTrend[36].observed, 16);
+    assert.equal(details.groupTrend[36].occupied, 4);
+    assert.deepEqual(details.groupHeatmap.map(machine => machine.id), [resource.id]);
   } finally {
     await mf.dispose();
+  }
+});
+
+test("NPU usage denies every non-admin role for default and scoped requests before reading telemetry", async () => {
+  const { emptyState } = await import("../lib/domain");
+  const db = { batch: () => { throw new Error("Unauthorized request must not query telemetry"); } } as unknown as D1Database;
+  for (const scope of [null, "exclusive", "shared-workday", "shared-all"]) {
+    const url = new URL(`https://test.invalid/?start=${day}&end=${day}&group=a&machine=${resource.id}`);
+    if (scope !== null) url.searchParams.set("scope", scope);
+    for (const role of ["visitor", "contact", "member"] as const) {
+      const actor = role === "visitor" ? { ...admin, role, userId: "", email: "", displayName: "访客" } : { ...admin, role };
+      await assert.rejects(readUsage(db, emptyState(), actor, url, now), { status: 403 });
+    }
   }
 });
 
