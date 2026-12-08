@@ -5,7 +5,11 @@ export const resourceStatusLabels: Record<Resource["status"], string> = {
 };
 
 export function canViewNpuUsage(actor: Pick<Actor, "role">) {
-  return actor.role === "admin";
+  return actor.role === "admin" || actor.role === "contact";
+}
+
+export function canViewNpuFleet(actor: Pick<Actor, "role">) {
+  return canViewNpuUsage(actor) || actor.role === "visitor";
 }
 
 /** Apply before serializing, including action responses and demo role changes. */

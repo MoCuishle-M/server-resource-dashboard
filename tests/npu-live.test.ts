@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
 import { Miniflare } from "miniflare";
 import { emptyState, serializePublic } from "../lib/domain";
-import { liveHistory, liveView, readLive } from "../lib/npu-live";
+import { liveHistory, liveView, readFleetSnapshots, readLive } from "../lib/npu-live";
 import { loadCurrentUseState } from "../lib/repository";
 import { layoutGroupAvailability } from "../lib/schedule";
 import type { Actor, Booking, Resource, UsageRequest } from "../lib/types";
@@ -130,8 +130,26 @@ test("live D1 query preserves inherited task sections while omitting unrelated h
     ]);
     const liveState = await loadCurrentUseState(db, null, null, iso(900));
     assert(!liveState.bookings.some(row => row.id === olderBooking.id));
-    const response = await readLive(db, liveState, visitor, new URL("https://example.test/api/npu-live?group=g1"), now);
-    assert.deepEqual(response.machines.map(row => [row.id, row.until]), [["r1", at(1260)]]);
+    const cards = JSON.stringify([{key:"0-0", state:"idle", util:15, hbm:25}]);
+    await db.batch(["r1", "r3"].map(id => db.prepare(
+      "INSERT INTO npu_latest(resource_id, expected, sampled_at, cards) VALUES(?, ?, ?, ?)",
+    ).bind(id, 1, now, cards)));
+    await db.prepare("INSERT INTO npu_days(id, resource_id, day, expected, samples) VALUES(?, ?, ?, ?, ?)")
+      .bind("2026-11-26/r1", "r1", "2026-11-26", 1, JSON.stringify({1199: [1, 1, 1, 60]})).run();
+    const url = new URL("https://example.test/api/npu-live?group=g1");
+    for (const user of [visitor, {...visitor, role:"member" as const}]) {
+      const response = await readLive(db, liveState, user, url, now);
+      assert.deepEqual(response.machines.map(row => [row.id, row.until, row.idle]), [["r1", at(1260), 1]]);
+      for (const field of ["mean", "values", "gaps"]) assert(!(field in response.machines[0]));
+    }
+    for (const user of [actor, {...actor, role:"admin" as const}]) {
+      const usage = await readLive(db, liveState, user, url, now);
+      assert.equal(usage.machines[0].mean, 100);
+      assert.equal(usage.machines[0].values?.at(-1), 100);
+    }
+    assert.deepEqual(await readFleetSnapshots(db, liveState, visitor), [
+      {id:"r1", snapshot:{at:now, expected:1, cards:[{state:"idle"}]}},
+    ]);
   } finally {
     await mf.dispose();
   }

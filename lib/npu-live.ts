@@ -1,6 +1,7 @@
 import { DomainError } from "./domain";
 import { dedicatedBooking, layoutGroupAvailability, shiftDate } from "./schedule";
-import { minuteMs, type NpuCard, type NpuDay, type NpuLatest, type NpuSnapshot } from "./npu-usage";
+import { minuteMs, type NpuCard, type NpuDay, type NpuLatest } from "./npu-usage";
+import { canViewNpuFleet, canViewNpuUsage } from "./resource-policy";
 import type { Actor, Booking, Resource, State } from "./types";
 
 const date = (at: number) => new Date(at + 8 * 60 * minuteMs).toISOString().slice(0, 10);
@@ -110,7 +111,7 @@ export function liveHistory(days: NpuDay[], windows: Window[], now: number, hour
 
 export type CardState = "idle" | "busy" | "fault" | "unknown";
 
-export function readLiveCards(snapshot: NpuSnapshot | undefined, expected: number, now: number) {
+export function readLiveCards(snapshot: { at: number; cards: Pick<NpuCard, "state">[] } | undefined, expected: number, now: number) {
   const sampledAt = snapshot?.at ?? null;
   const fresh = !!snapshot && snapshot.at <= now && now - snapshot.at <= 3 * minuteMs;
   const cards: CardState[] = fresh ? snapshot.cards.map(c =>
@@ -125,11 +126,11 @@ export function readLiveCards(snapshot: NpuSnapshot | undefined, expected: numbe
 export function liveView(state: State, actor: Actor, groupId: string, now: number, hours: number, days: NpuDay[], latest: NpuLatest[]) {
   const {groups, group, selected} = liveScope(state, actor, groupId);
   const candidates = liveCandidates(state, actor, selected, now, now-hours*60*minuteMs);
-  return buildLiveView(candidates, groups, group, now, hours, days, latest);
+  return buildLiveView(candidates, groups, group, now, hours, days, latest, canViewNpuUsage(actor));
 }
 
 function buildLiveView(candidates: ReturnType<typeof liveCandidates>, groups: LiveGroup[], group: string,
-                       now: number, hours: number, days: NpuDay[], latest: NpuLatest[]) {
+                       now: number, hours: number, days: NpuDay[], latest: NpuLatest[], showUsage: boolean) {
   const latestById = new Map(latest.map(row => [row.resourceId, row]));
   const machines = candidates.map(({resource, rack, slot, until, groupNames, shared, windows}) => {
     const snap = latestById.get(resource.id);
@@ -138,7 +139,7 @@ function buildLiveView(candidates: ReturnType<typeof liveCandidates>, groups: Li
     const { sampledAt, fresh, cards, idle, faults, status } = readLiveCards(snap?.snapshot, expected, now);
     const reason = !fresh ? sampledAt === null ? "暂无线上样本" : "样本已过期" : status === "uncertain" ? "有卡异常或缺测" : "";
     return {id: resource.id, ip: resource.ip, rack, slot, until, groupNames, shared, sampledAt, expected,
-      cards, idle, faults, status, reason, ...liveHistory(history, windows, now, hours)};
+      cards, idle, faults, status, reason, ...(showUsage ? liveHistory(history, windows, now, hours) : {})};
   });
   return {groups, group, now, hours, machines};
 }
@@ -150,17 +151,36 @@ export async function readLive(db: D1Database, state: State, actor: Actor, url: 
   const since = now-hours*60*minuteMs;
   const candidates = liveCandidates(state, actor, selected, now, since);
   const ids = candidates.map(row => row.resource.id);
-  if (!ids.length) return buildLiveView(candidates, groups, group, now, hours, [], []);
+  const showUsage = canViewNpuUsage(actor);
+  if (!ids.length) return buildLiveView(candidates, groups, group, now, hours, [], [], showUsage);
   const params = ids.map(() => "?").join(",");
   const [days, latest] = await Promise.all([
-    db.prepare(`SELECT resource_id, day, expected, samples FROM npu_days WHERE id >= ? AND id < ? AND resource_id IN (${params})`)
+    showUsage ? db.prepare(`SELECT resource_id, day, expected, samples FROM npu_days WHERE id >= ? AND id < ? AND resource_id IN (${params})`)
       .bind(date(since)+"/", shiftDate(date(now),1)+"/", ...ids)
-      .all<{resource_id: string; day: string; expected: number; samples: string}>(),
+      .all<{resource_id: string; day: string; expected: number; samples: string}>() : {results: []},
     db.prepare(`SELECT resource_id, expected, sampled_at, cards FROM npu_latest WHERE resource_id IN (${params})`)
       .bind(...ids).all<{resource_id: string; expected: number; sampled_at: number; cards: string}>(),
   ]);
   return buildLiveView(candidates, groups, group, now, hours, days.results.map(r => ({resourceId: r.resource_id, day: r.day, expected: r.expected, samples: JSON.parse(r.samples)})),
-    latest.results.map(r => ({resourceId: r.resource_id, expected: r.expected, snapshot: {at: r.sampled_at, cards: JSON.parse(r.cards) as NpuCard[]}})));
+    latest.results.map(r => ({resourceId: r.resource_id, expected: r.expected, snapshot: {at: r.sampled_at, cards: JSON.parse(r.cards) as NpuCard[]}})), showUsage);
 }
 
 export type LiveView = ReturnType<typeof liveView>;
+
+export type FleetSnapshot = { at: number; expected: number; cards: Pick<NpuCard, "state">[] };
+
+export async function readFleetSnapshots(db: D1Database, state: State, actor: Actor) {
+  if (!canViewNpuFleet(actor)) throw new DomainError(403, "当前账号无权查看服务器与卡状态");
+  const visible = new Set(state.resources.filter(resource => liveLocation(resource) &&
+    !resource.deleted && !resource.hidden && resource.ip.trim()).map(resource => resource.id));
+  const {results} = await db.prepare("SELECT resource_id, expected, sampled_at, cards FROM npu_latest")
+    .all<{resource_id: string; expected: number; sampled_at: number; cards: string}>();
+  return results.filter(row => visible.has(row.resource_id)).map(row => ({
+    id: row.resource_id,
+    snapshot: {
+      at: row.sampled_at,
+      expected: row.expected,
+      cards: (JSON.parse(row.cards) as NpuCard[]).map(({state}) => ({state})),
+    } satisfies FleetSnapshot,
+  }));
+}

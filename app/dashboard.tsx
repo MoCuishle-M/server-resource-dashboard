@@ -1141,7 +1141,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                           {used.size}
                           <small>台</small>
                         </strong>
-                        <footer>
+                        {showNpuUsage && <footer>
                           <span className="orange-text">
                             {resources.length
                               ? Math.round((used.size / resources.length) * 100)
@@ -1156,7 +1156,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                               }}
                             />
                           </div>
-                        </footer>
+                        </footer>}
                       </article>
                       <article className="kpi">
                         <div>
