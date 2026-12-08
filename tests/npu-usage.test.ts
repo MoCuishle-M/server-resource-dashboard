@@ -224,26 +224,26 @@ test("D1 ingest authenticates, merges repeat uploads and keeps the newest snapsh
     assert.equal(result.machines.length, 2);
     assert.equal(result.fleet.observed, 24);
     assert.equal(result.groupHeatmap.length, 1);
-    const contact = { ...admin, role: "contact" as const, groupId: "a" };
-    const visible = await readUsage(db, state, contact, url, now);
-    assert.deepEqual(visible.machines.map(machine => machine.id), [resource.id]);
-    assert.equal(visible.fleet.observed, 16);
-    assert.equal(visible.groups[1].expected, 0);
-    assert.deepEqual(visible.groupHeatmap, []);
-    assert.deepEqual(visible.machineTrend, []);
-    const visitor: Actor = { userId: "", email: "", displayName: "访客", role: "visitor", groupId: "", employeeId: "" };
-    const publicResult = await readUsage(db, state, visitor, url, now);
-    assert.deepEqual(publicResult, visible);
-    assert(!JSON.stringify(publicResult).includes(hidden.id));
-    const publicDetails = await readUsage(db, state, visitor,
+    const details = await readUsage(db, state, admin,
       new URL(`https://test.invalid/?start=${day}&end=${day}&group=a&machine=${resource.id}`), now);
-    assert.equal(publicDetails.machineTrend[36].observed, 16);
-    assert.equal(publicDetails.groupTrend[36].occupied, 4);
-    assert.deepEqual(publicDetails.groupHeatmap.map(machine => machine.id), [resource.id]);
-    assert.equal(publicDetails.machines[0].snapshot?.at, sample.snapshot.at);
-    await assert.rejects(readUsage(db, state, { ...admin, role: "member" }, url, now), { status: 403 });
+    assert.equal(details.machineTrend[36].observed, 16);
+    assert.equal(details.groupTrend[36].occupied, 4);
+    assert.deepEqual(details.groupHeatmap.map(machine => machine.id), [resource.id]);
   } finally {
     await mf.dispose();
+  }
+});
+
+test("NPU usage denies every non-admin role for default and scoped requests before reading telemetry", async () => {
+  const { emptyState } = await import("../lib/domain");
+  const db = { batch: () => { throw new Error("Unauthorized request must not query telemetry"); } } as unknown as D1Database;
+  for (const scope of [null, "exclusive", "shared-workday", "shared-all"]) {
+    const url = new URL(`https://test.invalid/?start=${day}&end=${day}&group=a&machine=${resource.id}`);
+    if (scope !== null) url.searchParams.set("scope", scope);
+    for (const role of ["visitor", "contact", "member"] as const) {
+      const actor = role === "visitor" ? { ...admin, role, userId: "", email: "", displayName: "访客" } : { ...admin, role };
+      await assert.rejects(readUsage(db, emptyState(), actor, url, now), { status: 403 });
+    }
   }
 });
 

@@ -41,17 +41,18 @@ const states: Record<string, string> = {
 
 function demoAnalysis(state: State, start: string, end: string, groupId: string, resourceId: string, scope?: UsageScope) {
   const range = usageRange(start, end, Date.now());
-  const hosts = state.resources.slice(0, 3);
+  const hosts = [...state.resources.slice(0, 3), ...state.resources.filter(resource =>
+    resource.id.startsWith("demo-fleet-") && resource.status === "available")];
   const groups = state.groups.slice(0, 3);
   const bookings: Booking[] = [];
   const routineBookingIds = new Set<string>();
   const days: NpuDay[] = [];
   const latest = hosts.map((resource, host) => ({
     resourceId: resource.id, expected: 8, snapshot: {
-      at: Date.now(), cards: Array.from({ length: 8 }, (_, i) => ({
-        key: `${i}-0`, state: i < 3 + host ? "active" : "idle",
-        util: i < 3 + host ? 48 + host * 12 : 0, hbm: i < 3 + host ? 68 : 0,
-      })),
+      at: Date.now(), cards: Array.from({ length: 8 }, (_, i) => {
+        const active = i < 3 + host % 3;
+        return { key: `${i}-0`, state: active ? "active" : "idle", util: active ? 48 + host % 3 * 12 : 0, hbm: active ? 68 : 0 };
+      }),
     },
   }));
   for (let day = start, dayStart = range.start; dayStart < range.end; day = shiftDate(day, 1), dayStart += dayMs) {
@@ -60,7 +61,7 @@ function demoAnalysis(state: State, start: string, end: string, groupId: string,
       for (let minute = 0; minute < 1440 && dayStart + minute * minuteMs < range.end; minute++) {
         if (host === 2 && minute >= 660 && minute < 720) continue;
         const used = (Math.floor(minute / 90) + host * 2) % 9;
-        samples[minute] = [8, used, 8, used * (44 + host * 12)];
+        samples[minute] = [8, used, 8, used * (44 + host % 3 * 12)];
       }
       days.push({ resourceId: resource.id, day, expected: 8, samples });
       const assign = (i: number, from: number, to: number, routine: boolean) => {
@@ -75,11 +76,9 @@ function demoAnalysis(state: State, start: string, end: string, groupId: string,
           createdAt: new Date(dayStart).toISOString(), updatedAt: new Date(dayStart).toISOString(),
         });
       };
-      assign(host, 8, 21, true);
-      if (host === 0) {
-        assign(1, 10, 14, true);
-        assign(2, 12, 14, false);
-      }
+      assign(host % 3, 8, 21, true);
+      if (host === 0) assign(1, 10, 14, true);
+      if (host === 0 || host >= 3) assign((host + 2) % 3, 12, 14, false);
     });
   }
   return analyzeUsage({ resources: hosts, groups, bookings }, days, latest, range, groupId, resourceId, undefined,
@@ -101,7 +100,10 @@ function Ranking({ rows, metric, descending, groups = false, crossGroup = false,
     ((valueOf(a, metric) ?? 0) - (valueOf(b, metric) ?? 0)) * (descending ? -1 : 1) ||
     a.name.localeCompare(b.name, "zh-CN"));
   if (!sorted.length) return <p className="npu-empty">该时段暂无{groups ? "有效排期" : "已同步的机器"}。</p>;
-  return <div className="npu-table-wrap"><table className="npu-table">
+  const scrollable = !groups && sorted.length > 10;
+  return <div className={scrollable ? "npu-table-wrap npu-machine-scroll" : "npu-table-wrap"}
+    tabIndex={scrollable ? 0 : undefined} role={scrollable ? "region" : undefined}
+    aria-label={scrollable ? "机器排行，可上下滚动" : undefined}><table className="npu-table">
     <thead><tr><th>名次</th><th>{groups ? "组别" : "服务器"}</th><th>卡占用率</th><th>计算利用率</th>
       <th>覆盖率</th><th>{groups ? "排期卡时" : "观测卡时"}</th>
       {crossGroup && <><th>跨组共用卡时</th><th>跨组共用占用率</th></>}</tr></thead>
@@ -206,32 +208,38 @@ function UsageSection({ title, scope, controls, exampleState, start, end, metric
   const [group, setGroup] = useState("");
   const [groupMachine, setGroupMachine] = useState("");
   const [machine, setMachine] = useState("");
-  const [data, setData] = useState<NpuAnalysis | null>(null);
-  const [error, setError] = useState("");
+  const [result, setResult] = useState<{ rangeKey: string; group: string; machine: string; data: NpuAnalysis }>();
+  const [failure, setFailure] = useState<{ requestKey: string; message: string }>();
+  const rangeKey = JSON.stringify([start, end, scope, refresh]);
+  const requestKey = JSON.stringify([rangeKey, group, machine]);
+  // Keep the ranking mounted when only the selected group or machine changes.
+  const current = result?.rangeKey === rangeKey ? result : undefined;
+  const data = current?.data;
+  const error = failure?.requestKey === requestKey ? failure.message : "";
 
   useEffect(() => {
     const controller = new AbortController();
-    setError("");
-    setData(null);
+    setFailure(undefined);
     async function load() {
       try {
-        if (exampleState) {
-          setData(demoAnalysis(exampleState, start, end, group, machine, scope));
-          return;
+        let analysis: NpuAnalysis;
+        if (exampleState) analysis = demoAnalysis(exampleState, start, end, group, machine, scope);
+        else {
+          const query = new URLSearchParams({ start, end, group, machine });
+          if (scope) query.set("scope", scope);
+          const response = await fetch(`/api/npu-usage?${query}`, { signal: controller.signal });
+          const payload = await response.json() as NpuAnalysis & { error?: string };
+          if (!response.ok) throw new Error(payload.error ?? "读取使用分析失败");
+          analysis = payload;
         }
-        const query = new URLSearchParams({ start, end, group, machine });
-        if (scope) query.set("scope", scope);
-        const response = await fetch(`/api/npu-usage?${query}`, { signal: controller.signal });
-        const result = await response.json() as NpuAnalysis & { error?: string };
-        if (!response.ok) throw new Error(result.error ?? "读取使用分析失败");
-        if (!controller.signal.aborted) setData(result);
-      } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "读取使用分析失败");
+        if (!controller.signal.aborted) setResult({ rangeKey, group, machine, data: analysis });
+      } catch (cause) {
+        if (!controller.signal.aborted) setFailure({ requestKey, message: cause instanceof Error ? cause.message : "读取使用分析失败" });
       }
     }
     void load();
     return () => controller.abort();
-  }, [exampleState, start, end, group, machine, scope, refresh]);
+  }, [exampleState, start, end, group, machine, scope, rangeKey, requestKey]);
 
   const selected = data?.machines.find(row => row.id === machine);
   const selectedGroup = data?.groups.find(row => row.id === group && row.expected > 0);
@@ -242,7 +250,7 @@ function UsageSection({ title, scope, controls, exampleState, start, end, metric
       <div><h2>{title}</h2>{scope && <p className="npu-legend">{scopeDescriptions[scope]}</p>}</div>
       {controls}
     </header>
-    {error && <p role="alert" className="npu-empty">{error}</p>}
+    {!data && error && <p role="alert" className="npu-empty">{error}</p>}
     {!error && !data && <p className="npu-empty" role="status">正在计算使用率…</p>}
     {data && <>
       <div className="npu-kpis">
@@ -259,11 +267,13 @@ function UsageSection({ title, scope, controls, exampleState, start, end, metric
         }} />
         {selectedGroup && <div className="npu-detail">
           <h4>{selectedGroup.name} · 有效排期使用率</h4>
-          <div className="npu-filters"><label>组内服务器<select value={selectedGroupMachine?.id ?? ""} onChange={e => setGroupMachine(e.target.value)}>
-            <option value="">组内汇总</option>
-            {data.groupHeatmap.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
-          </select></label></div>
-          <UsageTrend key={`${scope}/${group}/${groupMachine}`} data={data} values={selectedGroupMachine?.values ?? data.groupTrend} />
+          {current?.group === group ? <>
+            <div className="npu-filters"><label>组内服务器<select value={selectedGroupMachine?.id ?? ""} onChange={e => setGroupMachine(e.target.value)}>
+              <option value="">组内汇总</option>
+              {data.groupHeatmap.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+            </select></label></div>
+            <UsageTrend key={`${scope}/${group}/${groupMachine}`} data={data} values={selectedGroupMachine?.values ?? data.groupTrend} />
+          </> : <p role={error ? "alert" : "status"} className="npu-empty npu-detail-placeholder">{error || "正在加载组趋势…"}</p>}
         </div>}
       </section>
       <section className="npu-scope-ranking">
@@ -276,7 +286,8 @@ function UsageSection({ title, scope, controls, exampleState, start, end, metric
         </div>}
         {selected && <div className="npu-detail">
           <h4>{selected.name} · 选定时段</h4>
-          <UsageTrend key={`${scope}/${selected.id}`} data={data} values={data.machineTrend} />
+          {current?.machine === machine ? <UsageTrend key={`${scope}/${selected.id}`} data={data} values={data.machineTrend} /> :
+            <p role={error ? "alert" : "status"} className="npu-empty npu-detail-placeholder">{error || "正在加载机器趋势…"}</p>}
           {selected.snapshot ? <>
             <h4>最新卡状态 · {time(selected.snapshot.at)}</h4>
             <div className="npu-cards">{selected.snapshot.cards.map(card => <div key={card.key}>
