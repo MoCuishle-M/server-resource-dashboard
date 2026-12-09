@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { Miniflare } from "miniflare";
-import { analyzeUsage, minuteMs, usageRange, type NpuDay } from "../lib/npu-usage";
+import { analyzeUsage, isBlueRack04, minuteMs, usageRange, type NpuDay } from "../lib/npu-usage";
 import { routineUsageBooking } from "../lib/npu-usage-scope";
 import { authorizeCollector, readCollectorPayload, readUsage, saveUsage } from "../lib/npu-storage";
 import type { Actor, Booking, Group, Resource } from "../lib/types";
@@ -103,6 +103,17 @@ test("registered replacements are pending, and hidden or deleted hosts count onl
     assert.equal(old?.expected, 1440 * 8);
     assert.equal(old?.snapshot, null);
   }
+});
+
+test("the machine ranking excludes blue rack 04 labels, including older records without a rack field", () => {
+  for (const rack of ["04", "计算柜04", "机柜 04", "B04"]) {
+    assert.equal(isBlueRack04({ ...resource, rack }), true);
+  }
+  assert.equal(isBlueRack04({ ...resource, name: "柜04-CPU1" }), true);
+  assert.equal(isBlueRack04({ name: "蓝区-计算柜04-CPU8" }), true);
+  assert.equal(isBlueRack04({ ...resource, rack: "计算柜09", name: "柜04-CPU1" }), false);
+  assert.equal(isBlueRack04({ ...resource, rack: "040" }), false);
+  assert.equal(isBlueRack04({ ...resource, zone: "green", rack: "04" }), false);
 });
 
 test("a shared booking stops during upgrade and preserves valid history before release", () => {

@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { chinaDate } from "@/lib/domain";
-import { analyzeUsage, dayMs, minuteMs, usageRange, type MinuteSample, type NpuAnalysis, type NpuDay } from "@/lib/npu-usage";
+import { analyzeUsage, dayMs, isBlueRack04, minuteMs, usageRange, type MinuteSample, type NpuAnalysis, type NpuDay } from "@/lib/npu-usage";
 import type { UsageScope } from "@/lib/npu-usage-scope";
 import { shiftDate } from "@/lib/schedule";
 import type { Booking, State } from "@/lib/types";
@@ -201,8 +201,9 @@ function UsageTrend({ data, values }: { data: NpuAnalysis; values: Cell[] }) {
   </>;
 }
 
-function UsageSection({ title, scope, controls, exampleState, start, end, metric, descending, refresh }: {
+function UsageSection({ title, scope, controls, exampleState, excludedMachineIds, start, end, metric, descending, refresh }: {
   title: string; scope?: UsageScope; controls?: ReactNode; exampleState: State | null;
+  excludedMachineIds: ReadonlySet<string>;
   start: string; end: string; metric: Metric; descending: boolean; refresh: number;
 }) {
   const [group, setGroup] = useState("");
@@ -241,9 +242,13 @@ function UsageSection({ title, scope, controls, exampleState, start, end, metric
     return () => controller.abort();
   }, [exampleState, start, end, group, machine, scope, rangeKey, requestKey]);
 
-  const selected = data?.machines.find(row => row.id === machine);
+  const visibleMachine = (row: { id: string }) => !excludedMachineIds.has(row.id);
+  const machines = data?.machines.filter(visibleMachine) ?? [];
+  const pendingMachines = data?.pendingMachines?.filter(visibleMachine) ?? [];
+  const groupMachines = data?.groupHeatmap.filter(visibleMachine) ?? [];
+  const selected = machines.find(row => row.id === machine);
   const selectedGroup = data?.groups.find(row => row.id === group && row.expected > 0);
-  const selectedGroupMachine = data?.groupHeatmap.find(row => row.id === groupMachine);
+  const selectedGroupMachine = groupMachines.find(row => row.id === groupMachine);
   const exclusive = scope === "exclusive";
   return <section className="npu-panel npu-scope" aria-label={title}>
     <header className="npu-scope-header">
@@ -270,7 +275,7 @@ function UsageSection({ title, scope, controls, exampleState, start, end, metric
           {current?.group === group ? <>
             <div className="npu-filters"><label>组内服务器<select value={selectedGroupMachine?.id ?? ""} onChange={e => setGroupMachine(e.target.value)}>
               <option value="">组内汇总</option>
-              {data.groupHeatmap.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+              {groupMachines.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
             </select></label></div>
             <UsageTrend key={`${scope}/${group}/${groupMachine}`} data={data} values={selectedGroupMachine?.values ?? data.groupTrend} />
           </> : <p role={error ? "alert" : "status"} className="npu-empty npu-detail-placeholder">{error || "正在加载组趋势…"}</p>}
@@ -278,11 +283,11 @@ function UsageSection({ title, scope, controls, exampleState, start, end, metric
       </section>
       <section className="npu-scope-ranking">
         <h3>机器排行</h3>
-        <Ranking rows={data.machines} metric={metric} descending={descending} selected={machine} onSelect={setMachine} />
-        {!exclusive && !!data.pendingMachines?.length && <div className="npu-pending">
-          <h3>待接入采集（{data.pendingMachines.length} 台）</h3>
+        <Ranking rows={machines} metric={metric} descending={descending} selected={machine} onSelect={setMachine} />
+        {!exclusive && pendingMachines.length > 0 && <div className="npu-pending">
+          <h3>待接入采集（{pendingMachines.length} 台）</h3>
           <p className="npu-legend">台账里已可用，尚未收到采样，不参与排行和覆盖率计算。</p>
-          <ul>{data.pendingMachines.map(row => <li key={row.id}>{row.name}</li>)}</ul>
+          <ul>{pendingMachines.map(row => <li key={row.id}>{row.name}</li>)}</ul>
         </div>}
         {selected && <div className="npu-detail">
           <h4>{selected.name} · 选定时段</h4>
@@ -312,7 +317,8 @@ export default function NpuUsage({ state, demo }: { state: State; demo: boolean 
   const [view, setView] = useState<UsageView>("overall");
   const tabId = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
-  const props = { start, end, metric, descending, refresh, exampleState: demo ? state : null };
+  const excludedMachineIds = new Set(state.resources.filter(isBlueRack04).map(resource => resource.id));
+  const props = { start, end, metric, descending, refresh, excludedMachineIds, exampleState: demo ? state : null };
 
   return <div className="npu-usage">
     <div className="npu-filters">

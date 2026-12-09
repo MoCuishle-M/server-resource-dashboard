@@ -186,3 +186,13 @@ export function analyzeUsage(
 }
 
 export type NpuAnalysis = ReturnType<typeof analyzeUsage>;
+
+export function isBlueRack04(resource: Pick<State["resources"][number], "zone" | "rack" | "name">) {
+  const name = resource.name.trim();
+  const blue = resource.zone === "blue" || !resource.zone && name.startsWith("蓝区");
+  if (!blue) return false;
+  if (resource.rack?.trim()) {
+    return /^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜|A|B)?\s*0*4$/i.test(resource.rack.trim());
+  }
+  return /^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜)\s*0*4(?!\d)/.test(name);
+}
