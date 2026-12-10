@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, Search, Server, ListFilter } from "lucide-react";
 import { chinaDate, resourceSharingMode } from "@/lib/domain";
 import { resourceStatusLabels } from "@/lib/resource-policy";
@@ -44,7 +44,7 @@ function resourceGroupLabel(r: Resource) {
   return `${r.family || "未登记类型"} ${r.family === "A5" && rack ? `${zone}${cabinet ? cabinet + "柜" : " " + rack}` : zone}`;
 }
 
-export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onDetail, onRequest, onPriority, onTimeBlock }: {
+export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRequest, onPriority, onTimeBlock }: {
   resources: Resource[];
   bookings: Booking[];
   groups: Group[];
@@ -52,6 +52,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   weeklyPlans?: WeeklyPlan[];
   now: string;
   renderCurrentUse: (groupId: string) => ReactNode;
+  onRangeChange: (range: TimelineRange) => void;
   onDetail: (resource: Resource) => void;
   onRequest?: (ids: string[], range: TimelineRange) => void;
   onPriority?: (booking: Booking) => void;
@@ -83,7 +84,8 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const [start, setStart] = useState(() => localInput(applied.startAt));
   const [end, setEnd] = useState(() => localInput(applied.endAt));
   const [error, setError] = useState("");
-  const range = mode === "range" ? applied : calendarRange(date, mode);
+  const range = useMemo(() => mode === "range" ? applied : calendarRange(date, mode), [mode, date, applied]);
+  useEffect(() => { onRangeChange(range); }, [onRangeChange, range]);
   const ticks = timelineTicks(range);
   const span = Date.parse(range.endAt) - Date.parse(range.startAt);
   const groupName = (id: string) => groups.find(g => g.id === id)?.name ?? "历史团队";

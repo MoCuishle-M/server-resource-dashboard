@@ -40,6 +40,34 @@ try {
   assert.equal(await page.getByRole("button", { name: "单日", exact: true }).getAttribute("aria-pressed"), "true");
   assert.equal(await page.locator(".schedule-range-label").getAttribute("data-start"), "2026-10-20T16:00:00.000Z");
   assert.equal(await page.locator(".schedule-range-label").getAttribute("data-end"), "2026-10-21T16:00:00.000Z");
+  const scheduleDate = page.getByLabel("排期日期", { exact: true });
+  await scheduleDate.fill("2026-10-25");
+  await page.locator(".heading-actions").getByRole("button", { name: "申请资源", exact: true }).click();
+  const requestDialog = page.getByRole("dialog", { name: "申请服务器资源", exact: true });
+  assert.equal(await requestDialog.getByLabel("时间窗口日期").inputValue(), "2026-10-25");
+  assert.equal(await requestDialog.getByLabel("开始时间 *", { exact: true }).inputValue(), "2026-10-25T00:00");
+  assert.equal(await requestDialog.getByLabel("结束时间 *", { exact: true }).inputValue(), "2026-10-25T03:00");
+  const picker = requestDialog.locator(".resource-picker");
+  await picker.getByRole("checkbox", { name: /Atlas-950-01/ }).check();
+  const serverSearch = requestDialog.getByLabel("搜索可申请服务器");
+  await serverSearch.fill("192.0.2.11,192.0.2.12,192.0.2.26");
+  assert.equal(await picker.getByRole("checkbox").count(), 2); // Maintenance node .26 is not selectable.
+  await picker.getByRole("checkbox", { name: /Atlas-910B-01/ }).check();
+  const selectVisible = requestDialog.getByRole("checkbox", { name: "全选当前筛选结果" });
+  assert.equal(await selectVisible.evaluate(input => input.indeterminate), true);
+  await selectVisible.check();
+  assert.equal(await picker.locator("input:checked").count(), 2);
+  const selection = requestDialog.getByRole("region", { name: "已选服务器" });
+  assert.match(await selection.innerText(), /3 台/);
+  await selectVisible.uncheck();
+  assert.equal(await picker.locator("input:checked").count(), 0);
+  assert.match(await selection.innerText(), /Atlas-950-01/);
+  assert.match(await selection.innerText(), /1 台/);
+  await serverSearch.fill("192.0.2.26");
+  assert.equal(await selectVisible.isDisabled(), true);
+  await requestDialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await requestDialog.waitFor({ state: "hidden" });
+  await scheduleDate.fill("2026-10-21");
   await page.getByRole("button", { name: "一周", exact: true }).click();
   const moreFilters = page.getByRole("button", { name: /^更多筛选/ });
   async function showMoreFilters() {

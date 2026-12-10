@@ -289,6 +289,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   const s = stored && demo ? { ...serializePublic(stored, stored.actor, stored.now, stored.adminConfigured), demo: true } : stored;
   const [weeklyDirty, setWeeklyDirty] = useState(false);
   const [weeklyContext, setWeeklyContext] = useState<{ planId?: string; section: WeeklySectionName }>({ section: "day" });
+  const [scheduleRange, setScheduleRange] = useState<TimelineRange>();
   const [search, setSearch] = useState(""),
     [typeFilter, setTypeFilter] = useState<string[] | null>(null),
     [modeFilter, setModeFilter] = useState(""),
@@ -597,20 +598,23 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
       setModal(actor.userId ? "identity" : "login");
       return;
     }
-    const start = new Date(Date.now() + 3600000);
+    const now = Date.now();
+    const earliest = now + 60000;
+    const rangeEnd = range ? Date.parse(range.endAt) : 0;
+    const canUseRange = !!range && rangeEnd > earliest;
+    const start = new Date(now + 3600000);
     start.setMinutes(0, 0, 0);
     setRequestResources(ids);
     setCopyNotice("");
     setRequestFailure(null);
     setRequestGroup(actor.groupId || "g1");
-    setRequestDate(chinaDate(start));
     setRequestSlot(null);
-    const startAt = range
-      ? new Date(Math.max(Date.parse(range.startAt), Date.now() + 60000))
+    const startAt = canUseRange
+      ? new Date(Math.max(Date.parse(range.startAt), earliest))
       : start;
     const endAt = new Date(Math.min(
       startAt.getTime() + 3 * 3600000,
-      range ? Date.parse(range.endAt) : Infinity,
+      canUseRange ? rangeEnd : Infinity,
     ));
     setRequestDate(chinaDate(startAt));
     setRequestStart(localInput(startAt.toISOString()));
@@ -1075,7 +1079,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 {chinaDate()}
                 <span>UTC+8</span>
               </span>
-              {canApply && !["weekly", "allocation"].includes(view) && <button className="button primary" onClick={() => openRequest()}>
+              {canApply && !["weekly", "allocation"].includes(view) && <button className="button primary" onClick={() => openRequest([], view === "schedule" ? scheduleRange : undefined)}>
                 <Plus size={17} />
                 申请资源
               </button>}
@@ -1411,6 +1415,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                     rememberGroup={visitor}
                     weeklyPlans={s.weeklyPlans}
                     now={clock}
+                    onRangeChange={setScheduleRange}
                     renderCurrentUse={groupId => <NpuLiveOverview key={`${actor.userId}/${actor.role}`} state={s} demo={demo} groupId={groupId} onDetail={id => {
                       const resource = resources.find(r => r.id === id);
                       if (resource) setDetail(resource);

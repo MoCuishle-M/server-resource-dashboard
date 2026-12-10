@@ -20,6 +20,9 @@ export default function RequestResourcePicker({ resources, selected, used, onCha
   const available = resources.filter(r => r.status === "available" && !r.deleted);
   const matches = resourceSearch(query);
   const visible = available.filter(r => matches(r) && (types === null || types.includes(r.type)) && (!onlySelected || selected.includes(r.id)));
+  const visibleIds = new Set(visible.map(r => r.id));
+  const allVisibleSelected = visible.length > 0 && visible.every(r => selected.includes(r.id));
+  const someVisibleSelected = selected.some(id => visibleIds.has(id));
   function remove(id: string) { onChange(selected.filter(value => value !== id)); }
   return <div className="request-picker-panel" ref={root}>
     <section className="request-selected" aria-label="已选服务器">
@@ -42,6 +45,14 @@ export default function RequestResourcePicker({ resources, selected, used, onCha
       <label className="checkbox-label"><input type="checkbox" checked={onlySelected} onChange={e => setOnlySelected(e.target.checked)} />只看已选</label>
     </div>
     <div className="field"><span>选择服务器 * · 当前显示 {visible.length} 台</span>
+      <label className="checkbox-label">
+        <input type="checkbox" disabled={!visible.length} checked={allVisibleSelected}
+          ref={node => { if (node) node.indeterminate = someVisibleSelected && !allVisibleSelected; }}
+          onChange={e => onChange(e.target.checked
+            ? [...new Set([...selected, ...visibleIds])]
+            : selected.filter(id => !visibleIds.has(id)))} />
+        全选当前筛选结果
+      </label>
       <div className="resource-picker" aria-label="可选服务器列表">
         {visible.map(r => { const preview = range ? requestPriorityPreview(r, bookings, range, priority) : null; return <label key={r.id} className={selected.includes(r.id) ? "chosen" : ""}>
           <input type="checkbox" checked={selected.includes(r.id)} onChange={e => e.target.checked ? onChange([...new Set([...selected, r.id])]) : remove(r.id)} />
