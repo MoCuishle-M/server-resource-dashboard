@@ -5,6 +5,7 @@ import type { Booking, Priority, Resource } from "@/lib/types";
 import { requestPriorityPreview } from "@/lib/priority";
 import { resourceSearch } from "@/lib/resource-search";
 import { resourceSharingMode } from "@/lib/domain";
+import { overlappingTimeBlocks } from "@/lib/resource-time-blocks";
 import ResourceTypeFilter from "./resource-type-filter";
 
 export default function RequestResourcePicker({ resources, selected, used, onChange, bookings = [], range, priority = "normal" }: {
@@ -19,10 +20,11 @@ export default function RequestResourcePicker({ resources, selected, used, onCha
   useEffect(() => { setPortalContainer(root.current?.closest("dialog") ?? undefined); }, []);
   const available = resources.filter(r => r.status === "available" && !r.deleted);
   const matches = resourceSearch(query);
-  const visible = available.filter(r => matches(r) && (types === null || types.includes(r.type)) && (!onlySelected || selected.includes(r.id)));
-  const visibleIds = new Set(visible.map(r => r.id));
-  const allVisibleSelected = visible.length > 0 && visible.every(r => selected.includes(r.id));
-  const someVisibleSelected = selected.some(id => visibleIds.has(id));
+  const visible = available.filter(r => matches(r) && (types === null || types.includes(r.type)) && (!onlySelected || selected.includes(r.id)))
+    .map(resource => ({ resource, preview: range ? requestPriorityPreview(resource, bookings, range, priority) : null }));
+  const selectableIds = new Set(visible.filter(({ preview }) => !preview?.timeBlocks.length).map(({ resource }) => resource.id));
+  const visibleSelectedCount = selected.filter(id => selectableIds.has(id)).length;
+  const allVisibleSelected = selectableIds.size > 0 && visibleSelectedCount === selectableIds.size;
   function remove(id: string) { onChange(selected.filter(value => value !== id)); }
   return <div className="request-picker-panel" ref={root}>
     <section className="request-selected" aria-label="已选服务器">
@@ -31,8 +33,10 @@ export default function RequestResourcePicker({ resources, selected, used, onCha
       <div className="request-selected-list">
         {selected.map(id => {
           const r = resources.find(resource => resource.id === id);
-          return <div key={id} className={r?.status === "available" && !r.deleted ? "" : "selection-unavailable"}>
-            <span><strong>{r?.name ?? "资源已不可见"}</strong><small className="mono">{r?.ip ?? "请移除此项"}{r && (r.status !== "available" || r.deleted) ? " · 当前不可申请" : ""}</small></span>
+          const problem = !r ? "请移除此项" : r.status !== "available" || r.deleted ? "当前不可申请"
+            : range && overlappingTimeBlocks(r, range).length ? "所选时段不可申请" : "";
+          return <div key={id} className={problem ? "selection-unavailable" : ""}>
+            <span><strong>{r?.name ?? "资源已不可见"}</strong><small className="mono">{r ? r.ip + (problem ? ` · ${problem}` : "") : problem}</small></span>
             <button type="button" className="icon-button" aria-label={`移除已选 ${r?.name ?? "不可用资源"}`} onClick={() => remove(id)}><X size={14} /></button>
           </div>;
         })}
@@ -46,16 +50,19 @@ export default function RequestResourcePicker({ resources, selected, used, onCha
     </div>
     <div className="field"><span>选择服务器 * · 当前显示 {visible.length} 台</span>
       <label className="checkbox-label">
-        <input type="checkbox" disabled={!visible.length} checked={allVisibleSelected}
-          ref={node => { if (node) node.indeterminate = someVisibleSelected && !allVisibleSelected; }}
+        <input type="checkbox" disabled={!selectableIds.size} checked={allVisibleSelected}
+          ref={node => { if (node) node.indeterminate = visibleSelectedCount > 0 && !allVisibleSelected; }}
           onChange={e => onChange(e.target.checked
-            ? [...new Set([...selected, ...visibleIds])]
-            : selected.filter(id => !visibleIds.has(id)))} />
+            ? [...new Set([...selected, ...selectableIds])]
+            : selected.filter(id => !selectableIds.has(id)))} />
         全选当前筛选结果
       </label>
       <div className="resource-picker" aria-label="可选服务器列表">
-        {visible.map(r => { const preview = range ? requestPriorityPreview(r, bookings, range, priority) : null; return <label key={r.id} className={selected.includes(r.id) ? "chosen" : ""}>
-          <input type="checkbox" checked={selected.includes(r.id)} onChange={e => e.target.checked ? onChange([...new Set([...selected, r.id])]) : remove(r.id)} />
+        {visible.map(({ resource: r, preview }) => {
+          const checked = selected.includes(r.id);
+          return <label key={r.id} className={checked ? "chosen" : ""}>
+          <input type="checkbox" checked={checked} disabled={!checked && !selectableIds.has(r.id)}
+            onChange={e => e.target.checked ? onChange([...new Set([...selected, r.id])]) : remove(r.id)} />
           <span><strong>{r.name}</strong><small className="mono">{r.ip}</small><small>{r.type} · {r.accessMode === "bare" ? "裸机" : "灵枢平台"} · {resourceSharingMode(r) === "shared" ? "共享" : "独占"}</small></span>
           <span className={`badge ${preview ? preview.timeBlocks.length || preview.blocking.length || preview.affected.length ? "orange" : "green" : used.has(r.id) ? "orange" : "green"}`}>{preview?.label ?? (used.has(r.id) ? "使用中" : "空闲")}</span>
         </label>; })}

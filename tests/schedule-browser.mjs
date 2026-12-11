@@ -41,17 +41,35 @@ try {
   assert.equal(await page.locator(".schedule-range-label").getAttribute("data-start"), "2026-10-20T16:00:00.000Z");
   assert.equal(await page.locator(".schedule-range-label").getAttribute("data-end"), "2026-10-21T16:00:00.000Z");
   const scheduleDate = page.getByLabel("排期日期", { exact: true });
-  await scheduleDate.fill("2026-10-25");
-  await page.locator(".heading-actions").getByRole("button", { name: "申请资源", exact: true }).click();
+  const requestButton = page.locator(".heading-actions").getByRole("button", { name: "申请资源", exact: true });
   const requestDialog = page.getByRole("dialog", { name: "申请服务器资源", exact: true });
+  await page.clock.setFixedTime(new Date("2026-10-21T06:30:45Z"));
+  await requestButton.click();
+  assert.equal(await requestDialog.getByLabel("开始时间 *", { exact: true }).inputValue(), "2026-10-21T14:46");
+  await requestDialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await requestDialog.waitFor({ state: "hidden" });
+  await page.clock.setFixedTime(new Date("2026-10-21T02:00:00Z"));
+  await scheduleDate.fill("2026-10-25");
+  for (const [ip, kind] of [["192.0.2.13", "upgrade"], ["192.0.2.14", "emergency"]]) {
+    await page.getByRole("button", { name: `标记时段 ${ip}`, exact: true }).click();
+    const blockDialog = page.getByRole("dialog");
+    await blockDialog.getByLabel("标记类型").selectOption(kind);
+    await blockDialog.getByLabel("自定义说明").fill("QA 阻止预约");
+    await blockDialog.getByLabel("标记开始时间").fill("2026-10-25T01:00");
+    await blockDialog.getByLabel("标记结束时间").fill("2026-10-25T02:00");
+    await blockDialog.getByRole("button", { name: "保存时段标记", exact: true }).click();
+    await blockDialog.waitFor({ state: "hidden" });
+  }
+  await requestButton.click();
   assert.equal(await requestDialog.getByLabel("时间窗口日期").inputValue(), "2026-10-25");
   assert.equal(await requestDialog.getByLabel("开始时间 *", { exact: true }).inputValue(), "2026-10-25T00:00");
   assert.equal(await requestDialog.getByLabel("结束时间 *", { exact: true }).inputValue(), "2026-10-25T03:00");
   const picker = requestDialog.locator(".resource-picker");
   await picker.getByRole("checkbox", { name: /Atlas-950-01/ }).check();
   const serverSearch = requestDialog.getByLabel("搜索可申请服务器");
-  await serverSearch.fill("192.0.2.11,192.0.2.12,192.0.2.26");
-  assert.equal(await picker.getByRole("checkbox").count(), 2); // Maintenance node .26 is not selectable.
+  await serverSearch.fill("192.0.2.11,192.0.2.12,192.0.2.13,192.0.2.14,192.0.2.26");
+  assert.equal(await picker.getByRole("checkbox").count(), 4); // Maintenance node .26 stays out of the list.
+  assert.equal(await picker.locator("input:disabled").count(), 2);
   await picker.getByRole("checkbox", { name: /Atlas-910B-01/ }).check();
   const selectVisible = requestDialog.getByRole("checkbox", { name: "全选当前筛选结果" });
   assert.equal(await selectVisible.evaluate(input => input.indeterminate), true);
@@ -63,6 +81,15 @@ try {
   assert.equal(await picker.locator("input:checked").count(), 0);
   assert.match(await selection.innerText(), /Atlas-950-01/);
   assert.match(await selection.innerText(), /1 台/);
+  await serverSearch.fill("192.0.2.13,192.0.2.14");
+  assert.equal(await selectVisible.isDisabled(), true);
+  const requestStart = requestDialog.getByLabel("开始时间 *", { exact: true });
+  await requestStart.fill("2026-10-25T02:00");
+  await selectVisible.check();
+  assert.match(await selection.innerText(), /3 台/);
+  await requestStart.fill("2026-10-25T01:59");
+  assert.equal(await selection.getByText(/所选时段不可申请/).count(), 2);
+  assert.equal(await requestDialog.getByRole("button", { name: "提交申请", exact: true }).isDisabled(), true);
   await serverSearch.fill("192.0.2.26");
   assert.equal(await selectVisible.isDisabled(), true);
   await requestDialog.getByRole("button", { name: "关闭", exact: true }).click();

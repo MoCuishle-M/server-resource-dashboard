@@ -65,7 +65,7 @@ import ScheduleTimeline from "./schedule-timeline";
 import NpuLiveOverview, { NpuFleetOverview } from "./npu-live-overview";
 import NpuUsage from "./npu-usage";
 import ResourceTimeBlockForm, { ResourceTimeBlockList } from "./resource-time-block-form";
-import { currentTimeBlock, timeBlockTitle } from "@/lib/resource-time-blocks";
+import { currentTimeBlock, overlappingTimeBlocks, timeBlockTitle } from "@/lib/resource-time-blocks";
 import type { ResourceTimeBlock } from "@/lib/types";
 import ListPagination, { useListPagination } from "./list-pagination";
 import type { TimelineRange } from "@/lib/schedule";
@@ -335,6 +335,10 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     [purpose, setPurpose] = useState(""),
     [priority, setPriority] = useState("normal");
   const [requestFailure, setRequestFailure] = useState<{ message: string; field?: "start" | "end" } | null>(null);
+  const requestRange = {
+    startAt: requestStart ? `${requestStart}:00+08:00` : "",
+    endAt: requestEnd ? `${requestEnd}:00+08:00` : "",
+  };
   const requestStartRef = useRef<HTMLInputElement>(null);
   const requestEndRef = useRef<HTMLInputElement>(null);
   const requestErrorRef = useRef<HTMLDivElement>(null);
@@ -599,7 +603,8 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
       return;
     }
     const now = Date.now();
-    const earliest = now + 60000;
+    const minute = 60_000;
+    const earliest = Math.ceil((now + 15 * minute) / minute) * minute;
     const rangeEnd = range ? Date.parse(range.endAt) : 0;
     const canUseRange = !!range && rangeEnd > earliest;
     const start = new Date(now + 3600000);
@@ -609,9 +614,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     setRequestFailure(null);
     setRequestGroup(actor.groupId || "g1");
     setRequestSlot(null);
-    const startAt = canUseRange
-      ? new Date(Math.max(Date.parse(range.startAt), earliest))
-      : start;
+    const startAt = new Date(Math.max(canUseRange ? Date.parse(range.startAt) : start.getTime(), earliest));
     const endAt = new Date(Math.min(
       startAt.getTime() + 3 * 3600000,
       canUseRange ? rangeEnd : Infinity,
@@ -2681,7 +2684,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
             {copyNotice && <p className="notice request-copy-notice" role="status">{copyNotice}</p>}
             <div className="request-layout">
               <RequestResourcePicker resources={resources} selected={requestResources} used={used} onChange={setRequestResources}
-                bookings={s?.bookings ?? []} range={{ startAt: requestStart ? `${requestStart}:00+08:00` : "", endAt: requestEnd ? `${requestEnd}:00+08:00` : "" }} priority={priority as UsageRequest["priority"]} />
+                bookings={s?.bookings ?? []} range={requestRange} priority={priority as UsageRequest["priority"]} />
               <div className="request-fields">
                 <Field label="使用者 *">
                   <select
@@ -2810,7 +2813,8 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
               </button>
               <button
                 className="button primary"
-                disabled={busy || !requestResources.length || requestResources.some(id => !resources.some(r => r.id === id && r.status === "available"))}
+                disabled={busy || !requestResources.length || requestResources.some(id => !resources.some(r =>
+                  r.id === id && r.status === "available" && !overlappingTimeBlocks(r, requestRange).length))}
               >
                 <ArrowRight size={16} />
                 提交申请
