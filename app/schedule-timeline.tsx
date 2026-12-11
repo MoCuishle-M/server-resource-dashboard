@@ -104,23 +104,24 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     setMoveSelection(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
   }
 
-  function selectWholeTasks() {
-    const selected = moveSelection.flatMap(id => {
-      const booking = sourceBookings.get(id);
-      const request = booking && requestById.get(booking.requestId);
-      if (!booking || !request) return [];
-      const demand = weeklyPlans.find(plan => plan.id === request.weeklyPlanId)?.v2?.sections.multi.published?.demands
-        .find(demand => demand.id === request.weeklyDemandId);
-      return bookings.filter(peer => {
-        const owner = requestById.get(peer.requestId);
-        if (!movableBooking(peer, owner, now)) return false;
-        if (owner?.id === request.id) return true;
-        return !!request.weeklyPlanId && !!demand && owner?.weeklyPlanId === request.weeklyPlanId
-          && owner.weeklyDemandId === request.weeklyDemandId
-          && (demand.continuous || peer.startAt === booking.startAt && peer.endAt === booking.endAt);
-      }).map(peer => peer.id);
-    });
-    setMoveSelection([...new Set([...moveSelection, ...selected])]);
+  function sameTaskInCabinet(id: string) {
+    const booking = sourceBookings.get(id);
+    const request = booking && requestById.get(booking.requestId);
+    const resource = booking && resourceById.get(pending.get(id) ?? booking.resourceId);
+    if (!booking || !request || !resource) return [];
+    const cabinet = rackKey(resource);
+    const demand = weeklyPlans.find(plan => plan.id === request.weeklyPlanId)?.v2?.sections.multi.published?.demands
+      .find(demand => demand.id === request.weeklyDemandId);
+    return bookings.filter(peer => {
+      const owner = requestById.get(peer.requestId);
+      if (!movableBooking(peer, owner, now)) return false;
+      const peerResource = resourceById.get(pending.get(peer.id) ?? peer.resourceId);
+      if (!peerResource || rackKey(peerResource) !== cabinet) return false;
+      if (owner?.id === request.id) return true;
+      return !!request.weeklyPlanId && !!demand && owner?.weeklyPlanId === request.weeklyPlanId
+        && owner.weeklyDemandId === request.weeklyDemandId
+        && (demand.continuous || peer.startAt === booking.startAt && peer.endAt === booking.endAt);
+    }).map(peer => peer.id);
   }
 
   function stageResources(ids: string[], anchor: string, targetId: string) {
@@ -258,11 +259,12 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     {editing && <section className="schedule-move-panel" aria-label="批量调整草稿">
       <div className="section-tools">
         <strong>批量换机</strong><span>已选 {moveSelection.length} 条 · 草稿 {moves.length} 条</span>
-        <button type="button" className="button small" disabled={!moveSelection.length} onClick={selectWholeTasks}>选中同任务</button>
+        <button type="button" className="button small" disabled={!moveSelection.length}
+          onClick={() => setMoveSelection(sameTaskInCabinet(moveSelection[moveSelection.length - 1]))}>选中本柜同任务</button>
         <button type="button" className="button small" onClick={() => setMoveSelection([])} disabled={!moveSelection.length}>取消选择</button>
         <button type="button" className="button small" onClick={endAdjustment}>放弃调整</button>
       </div>
-      <p>点击排期多选，拖到目标机器行。批量跨柜按节点号匹配，时段保持原样。</p>
+      <p>Shift 点击一条排期，选中本柜同任务。拖到目标机器行后按节点号配对，保留原时段。</p>
       {moveSelection.length > 0 && <div className="section-tools">
         <select aria-label="移动到目标机器" value={destination} onChange={event => setDestination(event.target.value)}>
           <option value="">选择目标机器</option>
@@ -392,14 +394,20 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
               const editable = !!onPriority && b.status === "scheduled" && b.endAt > now;
               const canMove = editing && movableBooking(sourceBookings.get(b.id) ?? b, requestById.get(b.requestId), now);
               const isSelected = moveSelection.includes(b.id);
-              return <button key={b.id} className={`booking-chip timeline-booking priority-${b.priority}${pending.has(b.id) ? " schedule-move-draft" : ""}${isSelected ? " schedule-move-selected" : ""}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} title={`${label}${canMove ? "\n点击选中或拖动换机" : !editing && editable ? "\n点击调整优先级" : ""}`} aria-label={label}
+              return <button key={b.id} className={`booking-chip timeline-booking priority-${b.priority}${pending.has(b.id) ? " schedule-move-draft" : ""}${isSelected ? " schedule-move-selected" : ""}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} title={`${label}${canMove ? "\nShift 点击选中本柜同任务" : !editing && editable ? "\n点击调整优先级" : ""}`} aria-label={label}
                 aria-pressed={canMove ? isSelected : undefined} draggable={canMove}
                 onDragStart={canMove ? event => {
                   dragged.current = { ids: isSelected ? moveSelection : [b.id], anchor: b.id };
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData("text/plain", b.id);
                 } : undefined} onDragEnd={canMove ? () => { dragged.current = null; } : undefined}
-                onClick={() => canMove ? selectBooking(b.id) : editing ? onDetail(r) : editable ? onPriority!(b) : onDetail(r)} data-booking-id={b.id}>
+                onClick={event => {
+                  if (canMove) {
+                    if (event.shiftKey) setMoveSelection(sameTaskInCabinet(b.id));
+                    else selectBooking(b.id);
+                  } else if (!editing && editable) onPriority!(b);
+                  else onDetail(r);
+                }} data-booking-id={b.id}>
                 <span className="timeline-summary">{continuesBefore ? "‹ " : ""}<strong>{groupName(b.groupId)}</strong><span> · {b.purpose}</span>{continuesAfter ? " ›" : ""}</span>
                 {(isBlocked || b.status === "released") && <small className="timeline-availability">{b.status === "released" ? "已提前释放" : status}</small>}
               </button>;
