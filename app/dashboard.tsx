@@ -607,6 +607,12 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     const earliest = Math.ceil((now + 15 * minute) / minute) * minute;
     const rangeEnd = range ? Date.parse(range.endAt) : 0;
     const canUseRange = !!range && rangeEnd > earliest;
+    const shortRangeMessage = "所选排期无法预留 15 分钟，请重新选择申请时段。";
+    if (rangeEnd > now && !canUseRange) {
+      notify(shortRangeMessage, "error");
+      return;
+    }
+    setToast(current => current?.message === shortRangeMessage ? null : current);
     const start = new Date(now + 3600000);
     start.setMinutes(0, 0, 0);
     setRequestResources(ids);

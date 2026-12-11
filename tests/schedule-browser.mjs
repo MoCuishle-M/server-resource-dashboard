@@ -48,6 +48,23 @@ try {
   assert.equal(await requestDialog.getByLabel("开始时间 *", { exact: true }).inputValue(), "2026-10-21T14:46");
   await requestDialog.getByRole("button", { name: "关闭", exact: true }).click();
   await requestDialog.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "自定义范围", exact: true }).click();
+  await page.getByLabel("排期开始时间").fill("2026-10-21T14:35");
+  await page.getByLabel("排期结束时间").fill("2026-10-21T14:45");
+  await page.getByRole("button", { name: "查看范围", exact: true }).click();
+  await requestButton.click();
+  const shortRangeNotice = page.getByRole("alert").filter({ hasText: "所选排期无法预留 15 分钟，请重新选择申请时段。" });
+  await shortRangeNotice.waitFor();
+  assert.equal(await requestDialog.isVisible(), false);
+  await page.getByLabel("排期结束时间").fill("2026-10-21T15:00");
+  await page.getByRole("button", { name: "查看范围", exact: true }).click();
+  await requestButton.click();
+  await shortRangeNotice.waitFor({ state: "hidden" });
+  assert.equal(await requestDialog.getByLabel("开始时间 *", { exact: true }).inputValue(), "2026-10-21T14:46");
+  assert.equal(await requestDialog.getByLabel("结束时间 *", { exact: true }).inputValue(), "2026-10-21T15:00");
+  await requestDialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await requestDialog.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "单日", exact: true }).click();
   await page.clock.setFixedTime(new Date("2026-10-21T02:00:00Z"));
   await scheduleDate.fill("2026-10-25");
   for (const [ip, kind] of [["192.0.2.13", "upgrade"], ["192.0.2.14", "emergency"]]) {
