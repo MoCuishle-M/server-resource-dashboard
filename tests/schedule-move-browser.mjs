@@ -40,10 +40,18 @@ try {
   await page.goto(base);
   await page.getByRole("button", { name: "使用排期", exact: true }).click();
   await page.getByLabel("排期日期").fill("2026-12-14");
-  await page.getByRole("button", { name: "批量调整排期", exact: true }).click();
   const row = ip => page.locator(".schedule-table tbody tr").filter({ has: page.getByRole("button", { name: `查看服务器 ${ip} 详情`, exact: true }) });
   const first = row("192.0.2.1").getByRole("button", { name: /Swap Team A/ });
   const second = row("192.0.2.9").getByRole("button", { name: /Swap Team B/ });
+  await first.click();
+  const priorityDialog = page.getByRole("dialog", { name: "调整排期优先级", exact: true });
+  await expect(priorityDialog).toBeVisible();
+  await priorityDialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await first.click({ modifiers: ["Shift"] });
+  await expect(page.getByRole("region", { name: "批量调整草稿" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".schedule-move-selected")).toHaveCount(8);
+  await page.getByRole("button", { name: "取消选择", exact: true }).click();
   await first.click();
   await page.getByRole("button", { name: "选中本柜同任务", exact: true }).click();
   await expect(page.locator(".schedule-move-selected")).toHaveCount(8);
@@ -66,7 +74,7 @@ try {
   await expect(row("192.0.2.10").getByRole("button", { name: /Swap Team A/ })).toBeVisible();
   await expect(row("192.0.2.17").getByRole("button", { name: /Swap Team B/ })).toBeVisible();
   if (writes !== 1) throw new Error("The swap must commit through one API write");
-  console.log("PASS: cabinet-scoped button and Shift selection, eight-node drag, overlap, sixteen-item review and a single write");
+  console.log("PASS: plain click opens priority, Shift enters adjustment without a dialog, eight-node swap and single write");
 } finally {
   await browser.close();
 }

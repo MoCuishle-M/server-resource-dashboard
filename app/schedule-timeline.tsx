@@ -392,9 +392,11 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
               const { label: bookingLabel, status, isBlocked } = bookingText(b, r);
               const label = b.priority === "normal" ? `多机任务 · ${bookingLabel}` : bookingLabel;
               const editable = !!onPriority && b.status === "scheduled" && b.endAt > now;
-              const canMove = editing && movableBooking(sourceBookings.get(b.id) ?? b, requestById.get(b.requestId), now);
+              const eligibleForMove = !!moveContext && movableBooking(sourceBookings.get(b.id) ?? b, requestById.get(b.requestId), now);
+              const canMove = editing && eligibleForMove;
               const isSelected = moveSelection.includes(b.id);
-              return <button key={b.id} className={`booking-chip timeline-booking priority-${b.priority}${pending.has(b.id) ? " schedule-move-draft" : ""}${isSelected ? " schedule-move-selected" : ""}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} title={`${label}${canMove ? "\nShift 点击选中本柜同任务" : !editing && editable ? "\n点击调整优先级" : ""}`} aria-label={label}
+              const hint = [!editing && editable ? "点击调整优先级" : "", eligibleForMove ? "Shift 点击选中本柜同任务" : ""].filter(Boolean);
+              return <button key={b.id} className={`booking-chip timeline-booking priority-${b.priority}${pending.has(b.id) ? " schedule-move-draft" : ""}${isSelected ? " schedule-move-selected" : ""}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} title={[label, ...hint].join("\n")} aria-label={label}
                 aria-pressed={canMove ? isSelected : undefined} draggable={canMove}
                 onDragStart={canMove ? event => {
                   dragged.current = { ids: isSelected ? moveSelection : [b.id], anchor: b.id };
@@ -402,10 +404,13 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
                   event.dataTransfer.setData("text/plain", b.id);
                 } : undefined} onDragEnd={canMove ? () => { dragged.current = null; } : undefined}
                 onClick={event => {
-                  if (canMove) {
-                    if (event.shiftKey) setMoveSelection(sameTaskInCabinet(b.id));
-                    else selectBooking(b.id);
-                  } else if (!editing && editable) onPriority!(b);
+                  if (event.shiftKey && moveContext) {
+                    if (!editing) setMoveRevision(moveContext.revision);
+                    const selection = eligibleForMove ? sameTaskInCabinet(b.id) : [];
+                    if (selection.length) setMoveSelection(selection);
+                    setMoveError(selection.length ? "" : "请选择尚未开始且可调整的完整排期。");
+                  } else if (canMove) selectBooking(b.id);
+                  else if (!editing && editable) onPriority!(b);
                   else onDetail(r);
                 }} data-booking-id={b.id}>
                 <span className="timeline-summary">{continuesBefore ? "‹ " : ""}<strong>{groupName(b.groupId)}</strong><span> · {b.purpose}</span>{continuesAfter ? " ›" : ""}</span>
