@@ -1425,6 +1425,10 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                     weeklyPlans={s.weeklyPlans}
                     now={clock}
                     onRangeChange={setScheduleRange}
+                    moveContext={admin ? {
+                      actor, requests: s.requests, revision: s.revision, busy,
+                      commit: (moves, draftRevision, onError) => run({ type: "schedule.move", moves, draftRevision }, "排期调整已保存", onError),
+                    } : undefined}
                     renderCurrentUse={groupId => <NpuLiveOverview key={`${actor.userId}/${actor.role}`} state={s} demo={demo} groupId={groupId} onDetail={id => {
                       const resource = resources.find(r => r.id === id);
                       if (resource) setDetail(resource);

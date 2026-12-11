@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, Search, Server, ListFilter } from "lucide-react";
 import { chinaDate, resourceSharingMode } from "@/lib/domain";
 import { resourceStatusLabels } from "@/lib/resource-policy";
@@ -7,7 +7,8 @@ import { resourceSearch } from "@/lib/resource-search";
 import ResourceTypeFilter from "./resource-type-filter";
 import ListPagination, { useListPagination } from "./list-pagination";
 import { calendarRange, customRange, isDedicatedBooking, layoutBookings, layoutGroupAvailability, layoutTimeBlocks, shiftDate, timelineTicks, type TimelineRange } from "@/lib/schedule";
-import type { Booking, Group, Resource, ResourceTimeBlock, WeeklyPlan } from "@/lib/types";
+import type { Actor, Booking, Group, Resource, ResourceTimeBlock, UsageRequest, WeeklyPlan } from "@/lib/types";
+import { movableBooking, previewScheduleMoves, type ScheduleMove } from "@/lib/schedule-move";
 import { timeBlockTitle } from "@/lib/resource-time-blocks";
 import { scheduleNoteDisplay, scheduleNotes } from "@/lib/schedule-notes";
 import { bookingAvailability, priorityLabel } from "@/lib/priority";
@@ -44,7 +45,19 @@ function resourceGroupLabel(r: Resource) {
   return `${r.family || "未登记类型"} ${r.family === "A5" && rack ? `${zone}${cabinet ? cabinet + "柜" : " " + rack}` : zone}`;
 }
 
-export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRequest, onPriority, onTimeBlock }: {
+type ScheduleMoveContext = {
+  actor: Actor;
+  requests: UsageRequest[];
+  revision: number;
+  busy: boolean;
+  commit: (moves: ScheduleMove[], revision: number, onError: (message: string) => void) => Promise<boolean>;
+};
+
+function nodeNumber(resource: Resource) {
+  return Number(resource.name.match(/(?:CPU|节点)[\s_-]*(\d+)$/i)?.[1]);
+}
+
+export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRequest, onPriority, onTimeBlock, moveContext }: {
   resources: Resource[];
   bookings: Booking[];
   groups: Group[];
@@ -57,13 +70,104 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   onRequest?: (ids: string[], range: TimelineRange) => void;
   onPriority?: (booking: Booking) => void;
   onTimeBlock?: (resource: Resource, range?: TimelineRange, block?: ResourceTimeBlock) => void;
+  moveContext?: ScheduleMoveContext;
 }) {
   const [mode, setMode] = useState<"week" | "day" | "range">("day");
   const [date, setDate] = useState(() => chinaDate());
   const [search, setSearch] = useState("");
   const [types, setTypes] = useState<string[] | null>(null);
   const [selectedGroup, setSelectedGroup] = useState("");
-  const group = groups.some(g => g.id === selectedGroup) ? selectedGroup : "";
+  const [moveRevision, setMoveRevision] = useState<number>();
+  const [moveSelection, setMoveSelection] = useState<string[]>([]);
+  const [moves, setMoves] = useState<ScheduleMove[]>([]);
+  const [destination, setDestination] = useState("");
+  const [moveError, setMoveError] = useState("");
+  const [reviewMoves, setReviewMoves] = useState(false);
+  const dragged = useRef<{ ids: string[]; anchor: string } | null>(null);
+  const editing = !!moveContext && moveRevision !== undefined;
+  const group = !editing && groups.some(g => g.id === selectedGroup) ? selectedGroup : "";
+  const sourceBookings = new Map(bookings.map(b => [b.id, b]));
+  const requestById = new Map(moveContext?.requests.map(request => [request.id, request]));
+  const pending = new Map(moves.map(move => [move.bookingId, move.resourceId]));
+  const resourceById = new Map(resources.map(resource => [resource.id, resource]));
+  const preview = editing && moves.length ? previewScheduleMoves(
+    { resources, bookings, requests: moveContext.requests, weeklyPlans }, moves, now, moveContext.actor,
+  ) : null;
+  const timelineBookings = preview?.schedule?.bookings ?? (editing && moves.length
+    ? bookings.map(b => pending.has(b.id) ? { ...b, resourceId: pending.get(b.id)! } : b)
+    : bookings);
+  const conflicts = preview?.schedule?.conflicts ?? [];
+  const stale = editing && moveRevision !== moveContext.revision;
+  const moveProblem = moveError || (stale ? "排期已更新。请浏览最新结果后重新确认。" : preview?.error?.message ?? "");
+
+  function selectBooking(id: string) {
+    setMoveSelection(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
+  }
+
+  function selectWholeTasks() {
+    const selected = moveSelection.flatMap(id => {
+      const booking = sourceBookings.get(id);
+      const request = booking && requestById.get(booking.requestId);
+      if (!booking || !request) return [];
+      const demand = weeklyPlans.find(plan => plan.id === request.weeklyPlanId)?.v2?.sections.multi.published?.demands
+        .find(demand => demand.id === request.weeklyDemandId);
+      return bookings.filter(peer => {
+        const owner = requestById.get(peer.requestId);
+        if (!movableBooking(peer, owner, now)) return false;
+        if (owner?.id === request.id) return true;
+        return !!request.weeklyPlanId && !!demand && owner?.weeklyPlanId === request.weeklyPlanId
+          && owner.weeklyDemandId === request.weeklyDemandId
+          && (demand.continuous || peer.startAt === booking.startAt && peer.endAt === booking.endAt);
+      }).map(peer => peer.id);
+    });
+    setMoveSelection([...new Set([...moveSelection, ...selected])]);
+  }
+
+  function stageResources(ids: string[], anchor: string, targetId: string) {
+    const from = sourceBookings.get(anchor);
+    const target = resourceById.get(targetId);
+    if (!from || !target || !ids.length) return;
+    const source = resourceById.get(pending.get(anchor) ?? from.resourceId);
+    if (!source) return;
+    const sourceIds = new Set(ids.map(id => pending.get(id) ?? sourceBookings.get(id)?.resourceId));
+    const targetRack = allRacks.get(rackKey(target)) ?? [];
+    const sameSourceRack = source.rack && [...sourceIds].every(id => {
+      const resource = id && resourceById.get(id);
+      return resource && rackKey(resource) === rackKey(source);
+    });
+    if (sourceIds.size > 1 && (!sameSourceRack || !target.rack)) {
+      setMoveError("跨柜多选请分柜拖动，或者在核对区逐条选择目标机器。");
+      return;
+    }
+    const changes: ScheduleMove[] = [];
+    for (const id of ids) {
+      const original = sourceBookings.get(id);
+      if (!original) return;
+      const current = resourceById.get(pending.get(id) ?? original.resourceId);
+      if (!current) return;
+      const options = targetRack.filter(resource => nodeNumber(resource) === nodeNumber(current));
+      const newResource = sourceIds.size === 1 ? target : options.length === 1 ? options[0] : undefined;
+      if (!newResource) {
+        setMoveError(`目标柜无法匹配 ${current.ip} 的节点号。可以逐台拖动，或在核对区逐条指定。`);
+        return;
+      }
+      changes.push({ bookingId: id, resourceId: newResource.id });
+    }
+    const next = [...new Map([...moves, ...changes].map(move => [move.bookingId, move])).values()];
+    setMoves(next.filter(move => move.resourceId !== sourceBookings.get(move.bookingId)?.resourceId));
+    setReviewMoves(false);
+    setMoveError("");
+    setMoveSelection([]);
+  }
+
+  function endAdjustment() {
+    setMoveRevision(undefined);
+    setMoves([]);
+    setMoveSelection([]);
+    setMoveError("");
+    setReviewMoves(false);
+    setDestination("");
+  }
   useEffect(() => {
     setSelectedGroup("");
     if (!rememberGroup) return;
@@ -92,7 +196,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   function bookingText(b: Booking, r: Resource) {
     const visibleStart = Math.max(Date.parse(b.startAt), Date.parse(range.startAt));
     const visibleEnd = Math.min(Date.parse(b.endAt), Date.parse(range.endAt));
-    const segments = bookingAvailability(b, bookings, resourceSharingMode(r) === "shared", r.timeBlocks);
+    const segments = bookingAvailability(b, timelineBookings, resourceSharingMode(r) === "shared", r.timeBlocks);
     const blocked = segments.filter(s => (b.status === "preempted" || s.blockedBy.length || s.blockedByTimeBlocks.length) && Date.parse(s.startAt) < visibleEnd && Date.parse(s.endAt) > visibleStart);
     const blockedDuration = blocked.reduce((sum, s) => sum + Math.min(visibleEnd, Date.parse(s.endAt)) - Math.max(visibleStart, Date.parse(s.startAt)), 0);
     const status = blockedDuration >= visibleEnd - visibleStart ? "已排期 · 暂不可用" : blocked.length ? blocked.some(s => s.blockedByTimeBlocks.length) ? "部分时段不可用" : "部分时段被抢占" : segments.some(s => s.sharedWith.length) ? "同级共享 · 可用" : "可用";
@@ -109,10 +213,10 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const resourceRows = scheduleResources.filter(r => matchesSearch(r) && (types === null || types.includes(r.type))
     && (!family || (r.family || "unset") === family) && (!zone || (r.zone || "unset") === zone))
     .map(resource => {
-      const { bars } = layoutBookings(bookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range);
+      const { bars } = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range);
       const regular = new Map<string, Booking[]>();
       for (const { booking } of bars) {
-        if (isDedicatedBooking(booking)) continue;
+        if (isDedicatedBooking(booking) || editing && requestById.has(booking.requestId)) continue;
         const entries = regular.get(booking.groupId);
         if (entries) entries.push(booking);
         else regular.set(booking.groupId, [booking]);
@@ -122,7 +226,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
         notes: scheduleNoteDisplay(scheduleNotes(weeklyPlans, resource.id, range)),
         blocks: layoutTimeBlocks(resource.timeBlocks ?? [], range),
         availability: group ? layoutGroupAvailability(resource, bookings, group, range) : [],
-        elevated: bars.filter(({ booking }) => isDedicatedBooking(booking)),
+        elevated: bars.filter(({ booking }) => isDedicatedBooking(booking) || editing && requestById.has(booking.requestId)),
       };
     })
     .filter(row => !group || row.regular.size > 0 || row.elevated.length > 0);
@@ -145,11 +249,52 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
         <h2>资源时间线</h2>
         <p>{group ? "已选择使用组：绿色表示该组普通时段可用，灰色表示不可用。其他组的多机任务占用和停用时段也会计入不可用区间。" : "「使用组」显示所选日期内的常态安排。右侧显示多机、高优、紧急排期和时段标记，同级重叠时分行。未被临时占用或停用的时段按常态安排使用。"}点击 IP 或组名可查看详情。</p>
       </div>
+      {moveContext && !editing && <button type="button" className="button" onClick={() => setMoveRevision(moveContext.revision)}>批量调整排期</button>}
       <div className="schedule-modes" aria-label="排期查看方式">
         {([ ["week", "一周"], ["day", "单日"], ["range", "自定义范围"] ] as const).map(([key, label]) =>
           <button key={key} className={mode === key ? "active" : ""} aria-pressed={mode === key} onClick={() => switchMode(key)}>{label}</button>)}
       </div>
     </div>
+    {editing && <section className="schedule-move-panel" aria-label="批量调整草稿">
+      <div className="section-tools">
+        <strong>批量换机</strong><span>已选 {moveSelection.length} 条 · 草稿 {moves.length} 条</span>
+        <button type="button" className="button small" disabled={!moveSelection.length} onClick={selectWholeTasks}>选中同任务</button>
+        <button type="button" className="button small" onClick={() => setMoveSelection([])} disabled={!moveSelection.length}>取消选择</button>
+        <button type="button" className="button small" onClick={endAdjustment}>放弃调整</button>
+      </div>
+      <p>点击排期多选，拖到目标机器行。批量跨柜按节点号匹配，时段保持原样。</p>
+      {moveSelection.length > 0 && <div className="section-tools">
+        <select aria-label="移动到目标机器" value={destination} onChange={event => setDestination(event.target.value)}>
+          <option value="">选择目标机器</option>
+          {scheduleResources.filter(resource => resource.status === "available" && !resource.hidden)
+            .map(resource => <option key={resource.id} value={resource.id}>{resource.ip} · {resource.name}</option>)}
+        </select>
+        <button type="button" className="button small" disabled={!destination}
+          onClick={() => stageResources(moveSelection, moveSelection[0], destination)}>移动所选</button>
+      </div>}
+      {moveProblem && <p className="schedule-error" role="alert">{moveProblem}</p>}
+      {conflicts.length > 0 && <ul className="schedule-move-conflicts">{[...new Set(conflicts)].map(conflict => <li key={conflict}>{conflict}</li>)}</ul>}
+      {stale && <button type="button" className="button small" onClick={() => { setMoveRevision(moveContext.revision); setMoveError(""); setReviewMoves(false); }}>按最新排期重新检查</button>}
+      {moves.length > 0 && <button type="button" className="button small" onClick={() => setReviewMoves(value => !value)}>{reviewMoves ? "收起变更" : "核对变更"}</button>}
+      {reviewMoves && moves.length > 0 && <>
+        <ul className="schedule-move-list">{moves.map(move => {
+          const booking = sourceBookings.get(move.bookingId);
+          return <li key={move.bookingId}>
+            <span>{booking ? `${groupName(booking.groupId)} · ${booking.purpose} · ${fullTime(booking.startAt)}–${fullTime(booking.endAt)} · ${resourceById.get(booking.resourceId)?.ip ?? booking.resourceId}` : "排期已变化"} →</span>
+            <select aria-label={`调整 ${booking?.purpose ?? move.bookingId} 的目标机器`} value={move.resourceId} onChange={event => {
+              const resourceId = event.target.value;
+              setMoves(items => items.flatMap(item => item.bookingId !== move.bookingId ? [item]
+                : resourceId === booking?.resourceId ? [] : [{ ...item, resourceId }]));
+              setMoveError("");
+            }}>{scheduleResources.filter(resource => resource.status === "available" && !resource.hidden)
+              .map(resource => <option key={resource.id} value={resource.id}>{resource.ip}</option>)}</select>
+            <button type="button" className="text-button" onClick={() => setMoves(items => items.filter(item => item.bookingId !== move.bookingId))}>撤销此项</button>
+          </li>;
+        })}</ul>
+        <button type="button" className="button primary" disabled={!preview?.schedule || !!conflicts.length || !!stale || moveContext.busy}
+          onClick={async () => { if (await moveContext.commit(moves, moveRevision, setMoveError)) endAdjustment(); }}>确认调整</button>
+      </>}
+    </section>}
     <div className="schedule-controls">
       {mode === "range" ? <form className="schedule-range-form" onSubmit={e => {
         e.preventDefault();
@@ -215,7 +360,15 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
               <button key={groupId} className="schedule-usage-name" title={entries.map(b => bookingText(b, r).label).join("\n\n")} onClick={() => onDetail(r)}>{groupName(groupId)}</button>
             )}</div> : group ? <button className="schedule-usage-name" title={elevated.map(({ booking }) => bookingText(booking, r).label).join("\n\n")} onClick={() => onDetail(r)}>{groupName(group)}</button> : <span className="muted" aria-label="无常态使用组">—</span>}
           </td>
-          <td className="timeline-cell">
+          <td className={`timeline-cell${editing ? " schedule-move-target" : ""}`}
+            onDragOver={editing ? event => { if (dragged.current) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } } : undefined}
+            onDrop={editing ? event => {
+              const plan = dragged.current;
+              if (!plan) return;
+              event.preventDefault();
+              dragged.current = null;
+              stageResources(plan.ids, plan.anchor, r.id);
+            } : undefined}>
             <div className="timeline-guides" aria-hidden="true">
             {ticks.map(tick => <i key={tick.at} className="timeline-gridline" style={{ left: `${tick.percent}%` }} aria-hidden="true" />)}
             {currentPercent >= 0 && currentPercent < 100 && <i className="timeline-now" style={{ left: `${currentPercent}%` }} title="当前时间" aria-hidden="true" />}
@@ -237,7 +390,16 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
               const { label: bookingLabel, status, isBlocked } = bookingText(b, r);
               const label = b.priority === "normal" ? `多机任务 · ${bookingLabel}` : bookingLabel;
               const editable = !!onPriority && b.status === "scheduled" && b.endAt > now;
-              return <button key={b.id} className={`booking-chip timeline-booking priority-${b.priority}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} title={`${label}${editable ? "\n点击调整优先级" : ""}`} aria-label={label} onClick={() => editable ? onPriority!(b) : onDetail(r)} data-booking-id={b.id}>
+              const canMove = editing && movableBooking(sourceBookings.get(b.id) ?? b, requestById.get(b.requestId), now);
+              const isSelected = moveSelection.includes(b.id);
+              return <button key={b.id} className={`booking-chip timeline-booking priority-${b.priority}${pending.has(b.id) ? " schedule-move-draft" : ""}${isSelected ? " schedule-move-selected" : ""}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} title={`${label}${canMove ? "\n点击选中或拖动换机" : !editing && editable ? "\n点击调整优先级" : ""}`} aria-label={label}
+                aria-pressed={canMove ? isSelected : undefined} draggable={canMove}
+                onDragStart={canMove ? event => {
+                  dragged.current = { ids: isSelected ? moveSelection : [b.id], anchor: b.id };
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("text/plain", b.id);
+                } : undefined} onDragEnd={canMove ? () => { dragged.current = null; } : undefined}
+                onClick={() => canMove ? selectBooking(b.id) : editing ? onDetail(r) : editable ? onPriority!(b) : onDetail(r)} data-booking-id={b.id}>
                 <span className="timeline-summary">{continuesBefore ? "‹ " : ""}<strong>{groupName(b.groupId)}</strong><span> · {b.purpose}</span>{continuesAfter ? " ›" : ""}</span>
                 {(isBlocked || b.status === "released") && <small className="timeline-availability">{b.status === "released" ? "已提前释放" : status}</small>}
               </button>;
