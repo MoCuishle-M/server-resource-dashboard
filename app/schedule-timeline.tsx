@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, Search, Server, ListFilter } from "lucide-react";
 import { chinaDate, resourceSharingMode } from "@/lib/domain";
 import { resourceStatusLabels } from "@/lib/resource-policy";
@@ -44,7 +44,7 @@ function resourceGroupLabel(r: Resource) {
   return `${r.family || "未登记类型"} ${r.family === "A5" && rack ? `${zone}${cabinet ? cabinet + "柜" : " " + rack}` : zone}`;
 }
 
-export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onDetail, onRequest, onPriority, onTimeBlock }: {
+export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRequest, onPriority, onTimeBlock }: {
   resources: Resource[];
   bookings: Booking[];
   groups: Group[];
@@ -52,6 +52,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   weeklyPlans?: WeeklyPlan[];
   now: string;
   renderCurrentUse: (groupId: string) => ReactNode;
+  onRangeChange: (range: TimelineRange) => void;
   onDetail: (resource: Resource) => void;
   onRequest?: (ids: string[], range: TimelineRange) => void;
   onPriority?: (booking: Booking) => void;
@@ -83,7 +84,8 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const [start, setStart] = useState(() => localInput(applied.startAt));
   const [end, setEnd] = useState(() => localInput(applied.endAt));
   const [error, setError] = useState("");
-  const range = mode === "range" ? applied : calendarRange(date, mode);
+  const range = useMemo(() => mode === "range" ? applied : calendarRange(date, mode), [mode, date, applied]);
+  useEffect(() => { onRangeChange(range); }, [onRangeChange, range]);
   const ticks = timelineTicks(range);
   const span = Date.parse(range.endAt) - Date.parse(range.startAt);
   const groupName = (id: string) => groups.find(g => g.id === id)?.name ?? "历史团队";
@@ -98,8 +100,13 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     return { label, status, isBlocked: blocked.length > 0 };
   }
   const matchesSearch = resourceSearch(search);
-  const resourceTypes = [...new Set(resources.map(r => r.type))];
-  const resourceRows = resources.filter(r => matchesSearch(r) && (types === null || types.includes(r.type))
+  const allRacks = groupByRack(resources, resource => resource);
+  const inactiveRacks = new Set([...allRacks]
+    .filter(([, members]) => members[0].rack?.trim() && members.every(resource => resource.status === "unavailable"))
+    .map(([key]) => key));
+  const scheduleResources = resources.filter(resource => !inactiveRacks.has(rackKey(resource)));
+  const resourceTypes = [...new Set(scheduleResources.map(r => r.type))];
+  const resourceRows = scheduleResources.filter(r => matchesSearch(r) && (types === null || types.includes(r.type))
     && (!family || (r.family || "unset") === family) && (!zone || (r.zone || "unset") === zone))
     .map(resource => {
       const { bars } = layoutBookings(bookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range);
@@ -120,7 +127,6 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     })
     .filter(row => !group || row.regular.size > 0 || row.elevated.length > 0);
   const byRack = groupByRack(resourceRows, row => row.resource);
-  const allRacks = groupByRack(resources, resource => resource);
   const pagination = useListPagination([...byRack.values()].flat(), "schedule-page-size-v1",
     JSON.stringify([search, types, group, family, zone, range.startAt, range.endAt]));
   const pageRacks = groupByRack(pagination.rows, row => row.resource);
@@ -171,7 +177,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
       </select>
       <ResourceTypeFilter types={resourceTypes} selected={types} onChange={setTypes} label="排期类型筛选" allLabel="全部硬件规格" />
       <div className="search"><Search size={16} /><textarea aria-label="搜索排期资源" aria-describedby="schedule-search-help" placeholder="输入 IP，支持多个 IP" rows={1} value={search} onChange={e => setSearch(e.target.value)} /></div>
-      <span className="muted text-small">{resourceRows.length} / {resources.length} 台</span>
+      <span className="muted text-small">{resourceRows.length} / {scheduleResources.length} 台</span>
       {(search || family || zone || group || types !== null) && <button className="text-button" onClick={() => { setSearch(""); setFamily(""); setZone(""); setGroup(""); setTypes(null); }}>清除筛选</button>}
     </div>
     <p id="schedule-search-help" className="resource-search-help">多个 IP 用空格、逗号或换行分隔；也可搜索名称、规格、位置或备注。悬停组名或排期色条查看事项和起止时间。</p>
