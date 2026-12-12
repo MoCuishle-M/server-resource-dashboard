@@ -20,6 +20,7 @@ import { priorityAdjustmentPlan } from "./priority-adjustment";
 import { currentGroupContacts } from "./group-contact";
 import { currentTimeBlock, overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
 import { dedicatedBooking } from "./schedule";
+import { previewScheduleMoves, type ScheduleMove } from "./schedule-move";
 export { priorityLabel, priorityRank } from "./priority";
 export class DomainError extends Error {
   constructor(
@@ -418,6 +419,33 @@ export function mutate(
     return s;
   }
   switch (action.type) {
+    case "schedule.move": {
+      needAdmin();
+      if (action.draftRevision !== s.revision) fail("排期数据已更新，请核对最新排期后重新确认。", 409);
+      if (!Array.isArray(action.moves) || !action.moves.length || action.moves.length > 200)
+        fail("请选择 1 至 200 条排期。");
+      const moves: ScheduleMove[] = action.moves.map(move => ({
+        bookingId: text(move?.bookingId, "排期", 100),
+        resourceId: text(move?.resourceId, "目标机器", 100),
+      }));
+      const result = previewScheduleMoves(s, moves, now, actor);
+      if (result.error) fail(result.error.message, result.error.status);
+      const { conflicts, bookings, requests, weeklyPlans, affectedBookingIds, routineChanges, priorityReplacements } = result.schedule;
+      if (conflicts.length) fail(conflicts[0], 409);
+      if (priorityReplacements.length && action.confirmPriorityReplacement !== true)
+        fail("请先核对并确认替换高优或紧急排期。", 409);
+      const before = s.bookings.filter(booking => affectedBookingIds.has(booking.id));
+      const after = bookings.filter(booking => affectedBookingIds.has(booking.id));
+      s.bookings = bookings;
+      s.requests = requests;
+      s.weeklyPlans = weeklyPlans;
+      const paused = routineChanges.filter(change => change.kind === "pause").length;
+      const impact = routineChanges.length ? `，常态分配暂停 ${paused} 段、恢复 ${routineChanges.length - paused} 段` : "";
+      const urgent = priorityReplacements.filter(change => change.priority === "urgent").length;
+      const replaced = priorityReplacements.length ? `，已确认替换高优 ${priorityReplacements.length - urgent} 段、紧急 ${urgent} 段` : "";
+      audit("批量换机", "booking", [...affectedBookingIds].join(","), `调整 ${moves.length} 条排期的机器${impact}${replaced}`, before, after);
+      break;
+    }
     case "site.settings": {
       needAdmin();
       const before = { ...s.settings };
