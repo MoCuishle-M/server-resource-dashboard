@@ -13,6 +13,7 @@ import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
 import { resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
+import { protectedRange, reflectReassignment } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
 import { bookingAvailability, displacesBooking, priorityLabel, priorityRank } from "./priority";
@@ -1059,6 +1060,7 @@ export function mutate(
       for (const b of bookings) Object.assign(b, {
         requestId: target.id, groupId, purpose, updatedAt: now,
       });
+      reflectReassignment(s,target,before.groupId);
       audit("调整使用组与事项", "request", [...new Set([r.id, target.id, ...resourceIds])].join(","),
         `${resourceIds.length}台服务器调整至${s.groups.find(g => g.id === groupId)!.name}：${purpose}${target !== r ? "（从原申请拆分）" : ""}`,
         { request: before, bookings: oldBookings },
@@ -1151,6 +1153,18 @@ export function mutate(
     }
     default:
       fail("未知操作");
+  }
+  // Also cover extensions, approval, priority changes and timeline moves.
+  if (s.weeklyPlans.some(p => p.v2?.meeting?.reservedRacks.length)) {
+    const old = new Map(original.bookings.map(b => [b.id,b]));
+    const dedicated = dedicatedBooking(s.requests);
+    for (const b of s.bookings) {
+      if (b.status !== "scheduled" || b.endAt <= now || !dedicated(b)) continue;
+      const previous = old.get(b.id);
+      if (previous?.status === "scheduled" && previous.resourceId === b.resourceId && previous.startAt <= b.startAt
+        && previous.endAt >= b.endAt && previous.priority === b.priority) continue;
+      if (protectedRange(s,b.resourceId,b)) fail("常占柜不能安排多机或抢占任务",409);
+    }
   }
   s.revision++;
   return s;

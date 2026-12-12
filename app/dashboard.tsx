@@ -82,9 +82,8 @@ import { bookingAvailability, displayBookings } from "@/lib/priority";
 import RequestAssignmentForm from "./request-assignment-form";
 import RequestPriorityForm from "./request-priority-form";
 import RequestExtensionForm from "./request-extension-form";
-import WeeklyPlanning from "./weekly-workspace";
-import WeeklyAllocation from "./weekly-allocation";
-import type { WeeklySectionName } from "@/lib/types";
+import WeeklyMeeting from "./weekly-meeting";
+import { meetingDemo } from "@/lib/meeting-demo";
 import { extensionResourceIds } from "@/lib/request-extension";
 import { activeDialog, FeedbackContext, OperationFeedback, type OperationNotice } from "./operation-feedback";
 import { copyRequestDraft } from "@/lib/request-draft";
@@ -111,7 +110,6 @@ type View =
   | "schedule"
   | "npu-usage"
   | "weekly"
-  | "allocation"
   | "requests"
   | "groups"
   | "history"
@@ -122,7 +120,6 @@ const nav = [
   { id: "schedule", label: "使用排期", icon: CalendarDays },
   { id: "npu-usage", label: "NPU 使用分析", icon: Activity },
   { id: "weekly", label: "每周需求与排期", icon: ClipboardList },
-  { id: "allocation", label: "服务器分配", icon: Database },
   { id: "requests", label: "申请与审批", icon: ClipboardList },
   { id: "groups", label: "团队与接口人", icon: Users },
   { id: "history", label: "变更历史", icon: History },
@@ -138,8 +135,7 @@ const titles: Record<View, { title: string; sub: string }> = {
   overview: { title: "资源总览", sub: "让每一份算力，都有清晰的去向。" },
   resources: { title: "服务器资源", sub: "统一管理服务器清单与访问方式。" },
   "npu-usage": { title: "NPU 使用分析", sub: "按机器或团队查看实际卡占用率与计算利用率。" },
-  weekly: { title: "每周需求与排期", sub: "A5 双流程周计划 · 白天周分配与多机时段分配。" },
-  allocation: { title: "服务器分配", sub: "A5 在线分配表 · 点击单元格调整服务器归属。" },
+  weekly: { title: "每周需求与排期", sub: "" },
   schedule: {
     title: "使用排期",
     sub: "按时间查看资源分配，协调每个团队的计划。",
@@ -288,7 +284,6 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     [toast, setToast] = useState<OperationNotice | null>(null);
   const s = stored && demo ? { ...serializePublic(stored, stored.actor, stored.now, stored.adminConfigured), demo: true } : stored;
   const [weeklyDirty, setWeeklyDirty] = useState(false);
-  const [weeklyContext, setWeeklyContext] = useState<{ planId?: string; section: WeeklySectionName }>({ section: "day" });
   const [scheduleRange, setScheduleRange] = useState<TimelineRange>();
   const [search, setSearch] = useState(""),
     [typeFilter, setTypeFilter] = useState<string[] | null>(null),
@@ -378,7 +373,13 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   async function refresh(initial = false) {
     try {
       if (demo) {
-        if (initial) setS(demoState(new URLSearchParams(window.location.search).get("fleet") === "large"));
+        if (initial) {
+          const query = new URLSearchParams(window.location.search);
+          if (query.has("meeting")) {
+            setS(meetingDemo(undefined, query.get("meeting") === "contact"));
+            setView("weekly");
+          } else setS(demoState(query.get("fleet") === "large"));
+        }
       } else {
         const r = await fetch("/api/state", { cache: "no-store" });
         const data = (await r.json()) as PublicState & { error?: string };
@@ -478,7 +479,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   const visibleNav = nav.filter(n => visitor
     ? n.id === "overview" || n.id === "schedule" || (n.id === "npu-usage" && showNpuUsage)
     : (n.id !== "settings" || admin) && (n.id !== "npu-usage" || showNpuUsage) &&
-      (!["weekly", "allocation"].includes(n.id) || admin || actor.role === "contact"));
+      (n.id !== "weekly" || admin || actor.role === "contact"));
   const defaultView = visitor ? "schedule" : "overview";
   const view = selectedView && visibleNav.some(n => n.id === selectedView) ? selectedView : defaultView;
   useEffect(() => {
@@ -1072,14 +1073,14 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
           </div>
         </div>
         <main>
-          <div className={`page-heading${view === "allocation" ? " compact-allocation-heading" : ""}`}>
+          <div className={`page-heading${view === "weekly" ? " compact-allocation-heading" : ""}`}>
             <div>
               <div className="eyebrow">SERVER RESOURCE MANAGEMENT</div>
               <h1>
                 {titles[view].title}
                 <span className="heading-dot">.</span>
               </h1>
-              <p>{titles[view].sub}</p>
+              {titles[view].sub && <p>{titles[view].sub}</p>}
             </div>
             <div className="heading-actions">
               <FontSizeControl />
@@ -1088,7 +1089,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 {chinaDate()}
                 <span>UTC+8</span>
               </span>
-              {canApply && !["weekly", "allocation"].includes(view) && <button className="button primary" onClick={() => openRequest([], view === "schedule" ? scheduleRange : undefined)}>
+              {canApply && view !== "weekly" && <button className="button primary" onClick={() => openRequest([], view === "schedule" ? scheduleRange : undefined)}>
                 <Plus size={17} />
                 申请资源
               </button>}
@@ -1126,8 +1127,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 </section>}
                 {view === "settings" && admin && <AdminSettings state={s} busy={busy} onAction={run} />}
                 {view === "npu-usage" && showNpuUsage && <NpuUsage state={s} demo={demo} />}
-                {view === "weekly" && <WeeklyPlanning state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} {...weeklyContext} onSelect={(planId, section) => setWeeklyContext({ planId, section })} onOpenAllocation={(planId, section) => { setWeeklyContext({ planId, section }); navigate("allocation"); }} />}
-                {view === "allocation" && <WeeklyAllocation state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} {...weeklyContext} onSelect={(planId, section) => setWeeklyContext({ planId, section })} onBack={(planId, section) => { setWeeklyContext({ planId, section }); navigate("weekly"); }} />}
+                {view === "weekly" && (admin || actor.role === "contact") && <WeeklyMeeting key={actor.userId} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} />}
                 {view === "overview" && (
                   <>
                     <section className="kpi-grid">

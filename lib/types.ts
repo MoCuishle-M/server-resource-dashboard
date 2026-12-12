@@ -202,6 +202,12 @@ export type WeeklyPlan = {
 export type WeeklySectionName = "day" | "multi";
 export type WeeklySlot = { id: string; label: string; startAt: string; endAt: string; enabled: boolean; saturdayDay: boolean };
 export type WorkspaceDemand = {
+  requestedSlotIds?: string[];
+  operator?: { name: string };
+  taskTags?: string[];
+  high?: boolean;
+  publishedAt?: string;
+  originalDemandId?: string;
   modelTags?: DemandModelTag[];
   id: string; groupId: string; title: string; desired: number; negotiated?: number;
   slotIds: string[]; continuous: boolean; sameRackCount: number; shareCount: number;
@@ -218,6 +224,7 @@ export type WorkspaceSection = {
   rows: WeeklyServerRow[]; confirmations: WeeklyPlan["confirmations"]; published?: WorkspaceSnapshot;
 };
 export type WeeklyWorkspace = {
+  meeting?: { reservedRacks: string[] };
   modelTags?: WorkspaceModelTag[];
   setup?: { completedAt: string; by: string };
   version: 2; startAt: string; slots: WeeklySlot[]; participantGroupIds: string[];
