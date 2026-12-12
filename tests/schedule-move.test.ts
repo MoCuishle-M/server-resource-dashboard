@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyState, mutate } from "../lib/domain";
 import { rebuildWorkspaceBookings, sectionIssues } from "../lib/weekly-workspace";
-import { previewScheduleMoves } from "../lib/schedule-move";
+import { previewScheduleMoves, type ScheduleMove } from "../lib/schedule-move";
 import type { Actor, State, WeeklyPlan, WorkspaceDemand, WorkspaceSection } from "../lib/types";
 
 const now = "2026-12-13T00:00:00.000Z";
@@ -87,6 +87,92 @@ test("weekly moves update published allocations and restore routine use on the o
   assert.deepEqual(inSlot(result).sort(), [["g1", b.id], ["g2", a.id]]);
   rebuildWorkspaceBookings(result, plan, now, admin);
   assert.deepEqual(inSlot(result).sort(), [["g1", b.id], ["g2", a.id]]);
+});
+
+function expectBlockedMove(s: State, moves: ScheduleMove[], reason: RegExp) {
+  const before = structuredClone(s);
+  const preview = previewScheduleMoves(s, moves, now, admin);
+  assert.equal(preview.error?.status, 409);
+  assert.match(preview.error.message, reason);
+  assert.throws(() => act(s, "schedule.move", { moves, draftRevision: s.revision, confirmPriorityReplacement: true }),
+    { status: 409, message: preview.error.message });
+  assert.deepEqual(s, before);
+}
+
+test("only a confirmed admin move can replace elevated day intervals, including an ongoing booking's urgent tail", () => {
+  for (const priority of ["high", "urgent"] as const) {
+    let s = weeklyFixture();
+    const [, target, c, d] = s.resources;
+    s = request(s, c.id, "g4");
+    const day = s.bookings.find(x => x.resourceId === target.id)!;
+    const clock = priority === "urgent" ? "2026-12-14T04:00:00.000Z" : now;
+    s = mutate(s, admin, { type: "request.changePriority", id: day.requestId, resourceIds: [target.id],
+      priority, note: "保留该机", confirm: true }, clock);
+    const batch = [
+      { bookingId: s.bookings.find(x => x.resourceId === c.id)!.id, resourceId: d.id },
+      { bookingId: s.bookings.find(x => x.purpose === "周多机任务")!.id, resourceId: target.id },
+    ];
+    const before = structuredClone(s);
+    const preview = previewScheduleMoves(s, batch, clock, admin).schedule!;
+    assert.deepEqual(preview.priorityReplacements, [{ priority, groupId: day.groupId, resourceId: target.id,
+      purpose: day.purpose, startAt, endAt }]);
+    assert.ok(!preview.routineChanges.some(x => x.kind === "pause"));
+    const action = { type: "schedule.move", moves: batch, draftRevision: s.revision };
+    for (const confirmPriorityReplacement of [undefined, false, "true"]) {
+      assert.throws(() => mutate(s, admin, { ...action, confirmPriorityReplacement }, clock), { status: 409, message: /确认替换/ });
+    }
+    const confirmed = { ...action, confirmPriorityReplacement: true };
+    assert.throws(() => mutate(s, { ...admin, role: "contact" }, confirmed, clock), { status: 403 });
+    assert.throws(() => mutate(s, admin, { ...confirmed, draftRevision: s.revision - 1 }, clock), { status: 409, message: /已更新/ });
+    assert.deepEqual(s, before);
+    const result = mutate(s, admin, confirmed, clock);
+    assert.match(result.audits.at(-1)!.summary, priority === "urgent" ? /已确认替换.*紧急 1 段/ : /已确认替换高优 1 段/);
+    const retained = result.bookings.filter(x => x.requestId === day.requestId && x.priority === priority && x.status === "scheduled");
+    assert.deepEqual(retained.map(x => [x.startAt, x.endAt]), [[day.startAt > clock ? day.startAt : clock, startAt], [endAt, day.endAt]]);
+    assert.deepEqual(batch.map(move => result.bookings.find(x => x.id === move.bookingId)?.resourceId), [d.id, target.id]);
+  }
+});
+
+test("elevated day reservations adjacent to the requested interval do not block a move", () => {
+  let s = weeklyFixture();
+  const target = s.resources[1];
+  const day = s.bookings.find(x => x.resourceId === target.id)!;
+  const selection = { id: day.requestId, resourceIds: [target.id] };
+  s = act(s, "request.cancelPartial", { ...selection, startAt, endAt, note: "让出晚间时段" });
+  s = act(s, "request.changePriority", { ...selection, priority: "urgent", confirm: true, note: "保留其余时段" });
+  const moves = [{ bookingId: s.bookings.find(x => x.purpose === "周多机任务")!.id, resourceId: target.id }];
+  const result = act(s, "schedule.move", { moves, draftRevision: s.revision });
+  assert.deepEqual(result.bookings.filter(x => x.requestId === day.requestId), s.bookings.filter(x => x.requestId === day.requestId));
+  assert.equal(result.bookings.find(x => x.id === moves[0].bookingId)?.resourceId, target.id);
+});
+
+test("a reassigned multi booking must agree with the published demand before moving or checking exclusions", () => {
+  let s = weeklyFixture();
+  const [source, target, free] = s.resources;
+  const day = s.bookings.find(x => x.resourceId === target.id)!;
+  const task = s.bookings.find(x => x.purpose === "周多机任务")!;
+  const selection = { id: day.requestId, resourceIds: [target.id] };
+  s = act(s, "request.reassign", { ...selection, groupId: "g1", purpose: day.purpose });
+  s = act(s, "request.cancelPartial", { ...selection, startAt, endAt, note: "取消原组的晚间时段" });
+  const original = { id: task.requestId, resourceIds: [source.id], purpose: task.purpose };
+  s = act(s, "request.reassign", { ...original, groupId: "g3" });
+  const excludedMove = [{ bookingId: task.id, resourceId: target.id }];
+  const freeMove = [{ bookingId: task.id, resourceId: free.id }];
+  expectBlockedMove(s, excludedMove, /使用组.*周计划/);
+  expectBlockedMove(s, freeMove, /使用组.*周计划/);
+  s = act(s, "request.reassign", { ...original, groupId: "g1" });
+  expectBlockedMove(s, excludedMove, /已从此组周计划取消/);
+  const result = act(s, "schedule.move", { moves: freeMove, draftRevision: s.revision });
+  rebuildWorkspaceBookings(result, result.weeklyPlans[0], now, admin);
+  const active = result.bookings.filter(x => x.resourceId === free.id && x.status === "scheduled");
+  assert.deepEqual(active.map(x => [x.groupId, x.startAt, x.endAt]), [["g1", startAt, endAt]]);
+});
+
+test("a missing published demand cannot leave a moved booking without a rebuild source", () => {
+  const s = weeklyFixture();
+  const task = s.bookings.find(x => x.purpose === "周多机任务")!;
+  s.weeklyPlans[0].v2!.sections.multi.published!.demands = [];
+  expectBlockedMove(s, [{ bookingId: task.id, resourceId: s.resources[1].id }], /周计划/);
 });
 
 test("review shows exact routine intervals and the audit captures all changed bookings, including split rows", () => {

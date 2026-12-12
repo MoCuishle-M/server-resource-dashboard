@@ -430,8 +430,10 @@ export function mutate(
       }));
       const result = previewScheduleMoves(s, moves, now, actor);
       if (result.error) fail(result.error.message, result.error.status);
-      const { conflicts, bookings, requests, weeklyPlans, affectedBookingIds, routineChanges } = result.schedule;
+      const { conflicts, bookings, requests, weeklyPlans, affectedBookingIds, routineChanges, priorityReplacements } = result.schedule;
       if (conflicts.length) fail(conflicts[0], 409);
+      if (priorityReplacements.length && action.confirmPriorityReplacement !== true)
+        fail("请先核对并确认替换高优或紧急排期。", 409);
       const before = s.bookings.filter(booking => affectedBookingIds.has(booking.id));
       const after = bookings.filter(booking => affectedBookingIds.has(booking.id));
       s.bookings = bookings;
@@ -439,7 +441,9 @@ export function mutate(
       s.weeklyPlans = weeklyPlans;
       const paused = routineChanges.filter(change => change.kind === "pause").length;
       const impact = routineChanges.length ? `，常态分配暂停 ${paused} 段、恢复 ${routineChanges.length - paused} 段` : "";
-      audit("批量换机", "booking", [...affectedBookingIds].join(","), `调整 ${moves.length} 条排期的机器${impact}`, before, after);
+      const urgent = priorityReplacements.filter(change => change.priority === "urgent").length;
+      const replaced = priorityReplacements.length ? `，已确认替换高优 ${priorityReplacements.length - urgent} 段、紧急 ${urgent} 段` : "";
+      audit("批量换机", "booking", [...affectedBookingIds].join(","), `调整 ${moves.length} 条排期的机器${impact}${replaced}`, before, after);
       break;
     }
     case "site.settings": {

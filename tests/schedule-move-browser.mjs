@@ -28,7 +28,7 @@ for (const [racks, groupId, purpose] of [[["09"], "g1", "Swap Team A"], [["11", 
 state.resources.push({ ...state.resources[11], id: "retired", name: "旧机器-CPU4", ip: "192.0.2.99", hidden: true });
 
 function publishedWeek() {
-  const resourceIds = ["r-09-1", "r-11-1"];
+  const resourceIds = ["r-09-1", "r-11-1", "r-02-1"];
   let week = { ...source, weeklyPlans: [], resources: source.resources.filter(r => resourceIds.includes(r.id)) };
   function apply(section, type, data = {}) {
     week = mutate(week, demoAdmin, { type: `weekly.v2.${type}`, planId: week.weeklyPlans[0]?.id, section, ...data }, today);
@@ -147,6 +147,50 @@ try {
   await expect(row("192.0.2.9").getByRole("button", { name: /^多机任务 · .*周计划训练/ })).toBeVisible();
   if (writes !== 2) throw new Error("Weekly move and routine changes must share one commit");
   console.log("PASS: weekly task and ordinary labels, exact routine impact before confirmation, single commit");
+
+  state = publishedWeek();
+  for (const [id, priority] of [["r-11-1", "urgent"], ["r-02-1", "high"]]) {
+    const day = state.bookings.find(x => x.resourceId === id && x.status === "scheduled");
+    state = mutate(state, demoAdmin, { type: "request.changePriority", id: day.requestId, resourceIds: [id],
+      priority, confirm: true, note: "保留机器" }, today);
+  }
+  await openSchedule();
+  await multi.click({ modifiers: ["Shift"] });
+  await multi.dragTo(row("192.0.2.9").locator(".timeline-cell"));
+  await page.getByRole("button", { name: "核对变更", exact: true }).click();
+  const warning = page.getByRole("region", { name: "将被替换的高优或紧急排期" });
+  const checkbox = warning.getByRole("checkbox", { name: "确认替换以上 1 段排期" });
+  const confirm = page.getByRole("button", { name: "确认调整", exact: true });
+  await expect(warning).toContainText(/紧急.*多模态算法组.*常态训练.*192\.0\.2\.9.*21:00.*00:00/);
+  await expect(confirm).toBeDisabled();
+  await checkbox.check();
+  await expect(confirm).toBeEnabled();
+  await page.getByLabel("调整 周计划训练 的目标机器").selectOption("r-02-1");
+  await expect(warning).toContainText(/高优.*192\.0\.2\.17/);
+  await expect(checkbox).not.toBeChecked();
+  await expect(confirm).toBeDisabled();
+  await page.getByLabel("调整 周计划训练 的目标机器").selectOption("r-11-1");
+  await expect(checkbox).not.toBeChecked();
+  if (writes !== 2) throw new Error("Reviewing elevated reservations must not submit a change");
+  await checkbox.check();
+  await confirm.click();
+  await expect(page.getByRole("region", { name: "批量调整草稿" })).toHaveCount(0);
+  if (writes !== 3 || !state.audits.at(-1).summary.includes("紧急 1 段")) throw new Error("Replacement missing from audit");
+  console.log("PASS: elevated replacements require fresh confirmation after each draft edit");
+
+  state = publishedWeek();
+  const task = state.bookings.find(x => x.purpose === "周计划训练" && x.status === "scheduled");
+  state = mutate(state, demoAdmin, { type: "request.reassign", id: task.requestId, resourceIds: [task.resourceId],
+    groupId: "g3", purpose: task.purpose }, today);
+  await openSchedule();
+  await multi.click({ modifiers: ["Shift"] });
+  await page.getByLabel("移动到目标机器").selectOption("r-11-1");
+  await page.getByRole("button", { name: "移动所选" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "使用组与已发布周计划不一致" })).toBeVisible();
+  await page.getByRole("button", { name: "核对变更", exact: true }).click();
+  await expect(confirm).toBeDisabled();
+  if (writes !== 3) throw new Error("An inconsistent weekly group must not commit");
+  console.log("PASS: inconsistent weekly group blocks the move");
 } finally {
   await browser.close();
 }

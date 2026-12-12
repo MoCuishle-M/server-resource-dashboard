@@ -3,7 +3,9 @@ import { overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
 import { blueA5, meetsRackRequirement, overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
 
 export type ScheduleMove = { bookingId: string; resourceId: string };
-type RoutineChange = Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt"> & { kind: "pause" | "restore" };
+type AffectedInterval = Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt">;
+type RoutineChange = AffectedInterval & { kind: "pause" | "restore" };
+type PriorityReplacement = AffectedInterval & { priority: "high" | "urgent" };
 type Schedule = Pick<State, "bookings" | "requests" | "resources" | "weeklyPlans">;
 
 export const availableMoveTarget = (r: Resource) => !r.deleted && !r.hidden && r.status === "available";
@@ -56,11 +58,15 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
       const slot = snapshot?.slots.find(slot => slot.startAt === booking.startAt && slot.endAt === booking.endAt);
       const allocation = snapshot?.allocations.find(a => a.slotId === slot?.id && a.demandId === request.weeklyDemandId
         && a.resourceIds.includes(source.id));
-      if (!plan || section?.status !== "published" || !slot || !allocation)
+      const demand = snapshot?.demands.find(d => d.id === allocation?.demandId);
+      if (!plan || section?.status !== "published" || !slot || !allocation || !demand)
         return rejected("周多机排期正在重新编排，或已拆分为部分时段。请核对周计划后重试。");
       if (!blueA5(target) || !plan.resourceIds?.includes(target.id))
         return rejected(`${target.ip} 不在此周计划的资源池内。`);
-      if (plan.v2!.suppressions.some(x => x.resourceId === target.id && (!x.groupId || x.groupId === booking.groupId) && overlaps(x, booking)))
+      // Rebuilding uses one published group for every machine and slot of this demand.
+      if (booking.groupId !== demand.groupId || request.groupId !== demand.groupId)
+        return rejected(`「${booking.purpose}」的使用组与已发布周计划不一致，请先核对并统一使用组再换机。`);
+      if (plan.v2!.suppressions.some(x => x.resourceId === target.id && (!x.groupId || x.groupId === demand.groupId) && overlaps(x, slot)))
         return rejected(`${target.ip} 的目标时段已从此组周计划取消。`);
       weekly.push({ plan, slot, allocation, from: source.id, to: target.id });
     }
@@ -116,18 +122,21 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
   for (const [id, resourceId] of destinations) saveBooking({ ...bookings.get(id)!, resourceId, updatedAt: now });
   const conflictChecks = new Set(destinations.keys());
   const routineChanges: RoutineChange[] = [];
+  const priorityReplacements: PriorityReplacement[] = [];
   const affectedDayRequests = new Set<string>();
   for (const { slot, before, after, plan } of changedSlots.values()) {
-    // Weekly multi-machine assignments take precedence over routine allocations in the same plan.
+    // Capture the exact overlaps before splitting. Elevated bookings need separate approval at commit.
     for (const booking of bookings.values()) {
       if (booking.status !== "scheduled" || before.has(booking.resourceId) || !after.has(booking.resourceId) || !overlaps(booking, slot)) continue;
       const owner = requests.get(booking.requestId);
       if (owner?.weeklyPlanId !== plan.id || owner.weeklySection !== "day") continue;
       if (owner.pendingExtension) return rejected("目标机器存在待审批续期，请先处理续期。");
       affectedDayRequests.add(owner.id);
-      routineChanges.push({ kind: "pause", resourceId: booking.resourceId, groupId: booking.groupId, purpose: booking.purpose,
+      const interval = { resourceId: booking.resourceId, groupId: booking.groupId, purpose: booking.purpose,
         startAt: booking.startAt > slot.startAt ? booking.startAt : slot.startAt,
-        endAt: booking.endAt < slot.endAt ? booking.endAt : slot.endAt });
+        endAt: booking.endAt < slot.endAt ? booking.endAt : slot.endAt };
+      if (booking.priority === "normal") routineChanges.push({ kind: "pause", ...interval });
+      else priorityReplacements.push({ priority: booking.priority, ...interval });
       const [first, ...rest] = subtractRanges(booking, [slot]);
       saveBooking(first ? { ...booking, ...first, updatedAt: now } : { ...booking, status: "cancelled", updatedAt: now });
       for (const range of rest) {
@@ -173,7 +182,7 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
         || requests.get(b.requestId)?.weeklySection === "multi" || requests.get(other.requestId)?.weeklySection === "multi"));
     if (overlapsBooking) conflicts.push(`${resource.ip}：「${b.purpose}」与「${overlapsBooking.purpose}」重叠。`);
   }
-  return { bookings: [...bookings.values()], requests: [...requests.values()], affectedBookingIds, routineChanges,
+  return { bookings: [...bookings.values()], requests: [...requests.values()], affectedBookingIds, routineChanges, priorityReplacements,
     weeklyPlans: s.weeklyPlans.map(plan => touchedPlans.get(plan.id) ?? plan), conflicts };
 }
 

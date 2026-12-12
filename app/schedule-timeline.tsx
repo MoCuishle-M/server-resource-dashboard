@@ -50,8 +50,25 @@ type ScheduleMoveContext = {
   requests: UsageRequest[];
   revision: number;
   busy: boolean;
-  commit: (moves: ScheduleMove[], revision: number, onError: (message: string) => void) => Promise<boolean>;
+  commit: (moves: ScheduleMove[], revision: number, confirmPriorityReplacement: boolean, onError: (message: string) => void) => Promise<boolean>;
 };
+
+function MoveConfirmation({ disabled, replacements, children, onConfirm }: {
+  disabled: boolean; replacements: number; children: ReactNode; onConfirm: (confirmed: boolean) => void;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  return <>
+    {replacements > 0 && <section className="schedule-move-warning" aria-label="将被替换的高优或紧急排期">
+      {children}
+      <label className="checkbox-label">
+        <input type="checkbox" disabled={disabled} checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+        确认替换以上 {replacements} 段排期
+      </label>
+    </section>}
+    <button type="button" className="button primary" disabled={disabled || (replacements > 0 && !confirmed)}
+      onClick={() => onConfirm(confirmed)}>确认调整</button>
+  </>;
+}
 
 function nodeNumber(resource: Resource) {
   return Number(resource.name.match(/(?:CPU|节点)[\s_-]*(\d+)$/i)?.[1]);
@@ -98,6 +115,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     : bookings);
   const conflicts = preview?.schedule?.conflicts ?? [];
   const routineChanges = preview?.schedule?.routineChanges ?? [];
+  const priorityReplacements = preview?.schedule?.priorityReplacements ?? [];
   const stale = editing && moveRevision !== moveContext.revision;
   const moveProblem = moveError || (stale ? "排期已更新。请浏览最新结果后重新确认。" : preview?.error?.message ?? "");
 
@@ -277,12 +295,11 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     {editing && <section className="schedule-move-panel" aria-label="批量调整草稿">
       <div className="section-tools">
         <strong>批量换机</strong><span>已选 {moveSelection.length} 条 · 草稿 {moves.length} 条</span>
-        <button type="button" className="button small" disabled={!moveSelection.length}
+        <button type="button" className="button small" disabled={!moveSelection.length} title="Shift + 点击排期"
           onClick={() => setSelection(sameTaskInCabinet(moveSelection[moveSelection.length - 1]))}>选中本柜同任务</button>
         <button type="button" className="button small" onClick={() => setSelection(undefined)} disabled={!moveSelection.length}>取消选择</button>
         <button type="button" className="button small" onClick={endAdjustment}>放弃调整</button>
       </div>
-      <p>每次选一柜，点击另一柜会切换选择。Shift 点击可选中本柜同任务，拖动后按节点号配对。</p>
       {moveSelection.length > 0 && <div className="section-tools">
         <select aria-label="移动到目标机器" value={destination} onChange={event => setDestination(event.target.value)}>
           <option value="">选择目标机器</option>
@@ -320,8 +337,16 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
             </li>
           )}</ul>
         </>}
-        <button type="button" className="button primary" disabled={!preview?.schedule || !!conflicts.length || !!stale || moveContext.busy}
-          onClick={async () => { if (await moveContext.commit(moves, moveRevision, setMoveError)) endAdjustment(); }}>确认调整</button>
+        <MoveConfirmation key={JSON.stringify([moveRevision, moves])} replacements={priorityReplacements.length}
+          disabled={!preview?.schedule || !!conflicts.length || !!stale || moveContext.busy}
+          onConfirm={async confirmed => { if (await moveContext.commit(moves, moveRevision, confirmed, setMoveError)) endAdjustment(); }}>
+          <ul className="schedule-move-list">{priorityReplacements.map(change =>
+            <li key={JSON.stringify(change)}>
+              <strong className={`badge ${change.priority === "urgent" ? "red" : "orange"}`}>{priorityLabel[change.priority]}</strong>
+              {groupName(change.groupId)} · {change.purpose} · {resourceById.get(change.resourceId)?.ip ?? change.resourceId} · {fullTime(change.startAt)}–{fullTime(change.endAt)}
+            </li>
+          )}</ul>
+        </MoveConfirmation>
       </>}
     </section>}
     <div className="schedule-controls">

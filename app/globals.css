@@ -1348,6 +1348,8 @@ tbody tr:hover {
 .schedule-move-conflicts, .schedule-move-list { display: grid; gap: 8px; padding-inline-start: 18px; margin: 0; }
 .schedule-move-conflicts { color: #9e3923; }
 .schedule-move-list li > * { margin-inline-end: 8px; }
+.schedule-move-warning { display: grid; gap: 8px; padding: 12px 16px; color: #8b3418; background: #fff6ed; border: 1px solid #f2caaf; border-radius: 8px; overflow-wrap: anywhere; }
+.schedule-move-warning .checkbox-label { margin-top: 0; }
 .timeline-track .timeline-booking.schedule-move-draft { border: 2px dashed #256b9a; background: #e9f4fc; color: #214f70; }
 .timeline-track .timeline-booking.schedule-move-selected { outline: 2px solid #2c6f9f; outline-offset: 2px; z-index: 7; }
 .schedule-move-target .timeline-booking[draggable="true"] { cursor: grab; }
