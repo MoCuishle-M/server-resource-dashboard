@@ -78,7 +78,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const [types, setTypes] = useState<string[] | null>(null);
   const [selectedGroup, setSelectedGroup] = useState("");
   const [moveRevision, setMoveRevision] = useState<number>();
-  const [moveSelection, setMoveSelection] = useState<string[]>([]);
+  const [selection, setSelection] = useState<{ cabinet: string; ids: string[] }>();
   const [moves, setMoves] = useState<ScheduleMove[]>([]);
   const [destination, setDestination] = useState("");
   const [moveError, setMoveError] = useState("");
@@ -100,28 +100,42 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const stale = editing && moveRevision !== moveContext.revision;
   const moveProblem = moveError || (stale ? "排期已更新。请浏览最新结果后重新确认。" : preview?.error?.message ?? "");
 
+  function bookingCabinet(id: string) {
+    const booking = sourceBookings.get(id);
+    const resource = booking && resourceById.get(pending.get(id) ?? booking.resourceId);
+    return resource && rackKey(resource);
+  }
+
+  const moveSelection = selection?.ids.filter(id => bookingCabinet(id) === selection.cabinet) ?? [];
+
   function selectBooking(id: string) {
-    setMoveSelection(values => values.includes(id) ? values.filter(value => value !== id) : [...values, id]);
+    const cabinet = bookingCabinet(id);
+    if (!cabinet) return;
+    setSelection(previous => {
+      const ids = previous?.cabinet === cabinet
+        ? previous.ids.filter(value => bookingCabinet(value) === cabinet)
+        : [];
+      return { cabinet, ids: ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id] };
+    });
   }
 
   function sameTaskInCabinet(id: string) {
     const booking = sourceBookings.get(id);
     const request = booking && requestById.get(booking.requestId);
-    const resource = booking && resourceById.get(pending.get(id) ?? booking.resourceId);
-    if (!booking || !request || !resource) return [];
-    const cabinet = rackKey(resource);
+    const cabinet = bookingCabinet(id);
+    if (!booking || !request || !cabinet) return;
     const demand = weeklyPlans.find(plan => plan.id === request.weeklyPlanId)?.v2?.sections.multi.published?.demands
       .find(demand => demand.id === request.weeklyDemandId);
-    return bookings.filter(peer => {
+    const ids = bookings.filter(peer => {
       const owner = requestById.get(peer.requestId);
       if (!movableBooking(peer, owner, now)) return false;
-      const peerResource = resourceById.get(pending.get(peer.id) ?? peer.resourceId);
-      if (!peerResource || rackKey(peerResource) !== cabinet) return false;
+      if (bookingCabinet(peer.id) !== cabinet) return false;
       if (owner?.id === request.id) return true;
       return !!request.weeklyPlanId && !!demand && owner?.weeklyPlanId === request.weeklyPlanId
         && owner.weeklyDemandId === request.weeklyDemandId
         && (demand.continuous || peer.startAt === booking.startAt && peer.endAt === booking.endAt);
     }).map(peer => peer.id);
+    if (ids.length) return { cabinet, ids };
   }
 
   function stageResources(ids: string[], anchor: string, targetId: string) {
@@ -158,13 +172,13 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     setMoves(next.filter(move => move.resourceId !== sourceBookings.get(move.bookingId)?.resourceId));
     setReviewMoves(false);
     setMoveError("");
-    setMoveSelection([]);
+    setSelection(undefined);
   }
 
   function endAdjustment() {
     setMoveRevision(undefined);
     setMoves([]);
-    setMoveSelection([]);
+    setSelection(undefined);
     setMoveError("");
     setReviewMoves(false);
     setDestination("");
@@ -260,11 +274,11 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
       <div className="section-tools">
         <strong>批量换机</strong><span>已选 {moveSelection.length} 条 · 草稿 {moves.length} 条</span>
         <button type="button" className="button small" disabled={!moveSelection.length}
-          onClick={() => setMoveSelection(sameTaskInCabinet(moveSelection[moveSelection.length - 1]))}>选中本柜同任务</button>
-        <button type="button" className="button small" onClick={() => setMoveSelection([])} disabled={!moveSelection.length}>取消选择</button>
+          onClick={() => setSelection(sameTaskInCabinet(moveSelection[moveSelection.length - 1]))}>选中本柜同任务</button>
+        <button type="button" className="button small" onClick={() => setSelection(undefined)} disabled={!moveSelection.length}>取消选择</button>
         <button type="button" className="button small" onClick={endAdjustment}>放弃调整</button>
       </div>
-      <p>Shift 点击一条排期，选中本柜同任务。拖到目标机器行后按节点号配对，保留原时段。</p>
+      <p>每次选一柜，点击另一柜会切换选择。Shift 点击可选中本柜同任务，拖动后按节点号配对。</p>
       {moveSelection.length > 0 && <div className="section-tools">
         <select aria-label="移动到目标机器" value={destination} onChange={event => setDestination(event.target.value)}>
           <option value="">选择目标机器</option>
@@ -406,9 +420,9 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
                 onClick={event => {
                   if (event.shiftKey && moveContext) {
                     if (!editing) setMoveRevision(moveContext.revision);
-                    const selection = eligibleForMove ? sameTaskInCabinet(b.id) : [];
-                    if (selection.length) setMoveSelection(selection);
-                    setMoveError(selection.length ? "" : "请选择尚未开始且可调整的完整排期。");
+                    const next = eligibleForMove ? sameTaskInCabinet(b.id) : undefined;
+                    setSelection(next);
+                    setMoveError(next ? "" : "请选择尚未开始且可调整的完整排期。");
                   } else if (canMove) selectBooking(b.id);
                   else if (!editing && editable) onPriority!(b);
                   else onDetail(r);

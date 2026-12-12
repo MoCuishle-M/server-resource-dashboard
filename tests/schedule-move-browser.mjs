@@ -63,7 +63,17 @@ try {
   await expect(page.getByRole("button", { name: "确认调整", exact: true })).toBeDisabled();
   await second.click({ modifiers: ["Shift"] });
   await expect(page.locator(".schedule-move-selected")).toHaveCount(8);
-  await expect(row("192.0.2.17").locator(".schedule-move-selected")).toHaveCount(0);
+  const otherCabinet = row("192.0.2.17").getByRole("button", { name: /Swap Team B/ });
+  await expect(otherCabinet).toHaveAttribute("aria-pressed", "false");
+  await otherCabinet.click();
+  await expect(otherCabinet).toHaveAttribute("aria-pressed", "true");
+  await expect(second).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".schedule-move-selected")).toHaveCount(1);
+  await row("192.0.2.18").getByRole("button", { name: /Swap Team B/ }).click();
+  await expect(page.locator(".schedule-move-selected")).toHaveCount(2);
+  await second.click({ modifiers: ["Shift"] });
+  await expect(page.locator(".schedule-move-selected")).toHaveCount(8);
+  await expect(otherCabinet).toHaveAttribute("aria-pressed", "false");
   await second.dragTo(row("192.0.2.1").locator(".timeline-cell"));
   await expect(page.locator(".schedule-move-conflicts")).toHaveCount(0);
   if (writes !== 0) throw new Error("Draft moves must not write to the API");
@@ -74,7 +84,7 @@ try {
   await expect(row("192.0.2.10").getByRole("button", { name: /Swap Team A/ })).toBeVisible();
   await expect(row("192.0.2.17").getByRole("button", { name: /Swap Team B/ })).toBeVisible();
   if (writes !== 1) throw new Error("The swap must commit through one API write");
-  console.log("PASS: plain click opens priority, Shift enters adjustment without a dialog, eight-node swap and single write");
+  console.log("PASS: plain click opens priority, Shift and manual selection stay within one cabinet, eight-node swap and single write");
 } finally {
   await browser.close();
 }
