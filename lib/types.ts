@@ -203,7 +203,7 @@ export type WeeklySectionName = "day" | "multi";
 export type WeeklySlot = { id: string; label: string; startAt: string; endAt: string; enabled: boolean; saturdayDay: boolean };
 export type WorkspaceDemand = {
   requestedSlotIds?: string[];
-  operator?: { name: string; employeeId: string };
+  operator?: { name: string };
   taskTags?: string[];
   high?: boolean;
   publishedAt?: string;

@@ -53,7 +53,7 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
     day = w.sections.day;
   if (day.published) fail("常态分配已生效，请到使用排期调整", 409);
   const { groups, shortage, noGuarantee } = meetingRoutine(s, p, now);
-  if (noGuarantee) fail("常态专用柜本周没有可全时使用的机器", 409);
+  if (noGuarantee) fail("常占柜本周没有可全时使用的机器", 409);
   if (shortage) fail("协商数超出可分配台数，请先调整", 409);
   const rows: WeeklyServerRow[] = [];
   for (const { groupId, d, assigned, reserved, count } of groups) {

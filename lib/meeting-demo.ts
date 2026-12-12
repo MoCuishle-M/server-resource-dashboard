@@ -56,7 +56,7 @@ export function meetingDemo(clock?: string, contact = false): PublicState {
       title,
       desired,
       slotIds,
-      operator: { name: "演示用户" + (i + 1), employeeId: "EX00" + i },
+      operator: { name: "演示用户" + (i + 1) },
       taskTags: [i % 2 ? "过点" : "开箱"],
     })),
   });

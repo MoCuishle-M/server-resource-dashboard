@@ -34,14 +34,14 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
   function config() {
     const resourceIds = list(a.resourceIds, "机器清单"),
       groups = list(a.groups, "参与组"),
-      reservedRacks = list(a.reservedRacks, "常态专用柜");
+      reservedRacks = list(a.reservedRacks, "常占柜");
     const pool = s.resources.filter((r) => resourceIds.includes(r.id) && blueA5(r));
     if (
       !resourceIds.length ||
       pool.length !== resourceIds.length ||
       reservedRacks.some((rack) => !pool.some((r) => rackOf(r) === rack))
     )
-      fail("请选择有效的蓝区 A5 裸机和常态专用柜");
+      fail("请选择有效的蓝区 A5 裸机和常占柜");
     if (!groups.length || groups.some((id) => !meetingGroups(s).some((g) => g.id === id))) fail("请选择参与组");
     return { resourceIds, groups, reservedRacks };
   }
@@ -160,7 +160,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           applicantName: actor.displayName,
         };
         if (multi) {
-          d.operator = { name: text(v.operator?.name, "使用人", 80), employeeId: text(v.operator?.employeeId, "工号", 50) };
+          d.operator = { name: text(v.operator?.name, "使用人", 80) };
           d.taskTags = list(v.taskTags ?? [], "任务标签");
           if (d.taskTags.some((t) => !["开箱", "过点"].includes(t))) fail("任务标签无效");
           d.high = !!old?.high;

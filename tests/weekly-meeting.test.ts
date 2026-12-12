@@ -62,20 +62,22 @@ test("Beijing week is 14:00 to 14:00, only 16 whole slots, Sunday night ends Mon
   assert.deepEqual(shiftSlots(slots, ["0-晚上", "0-凌晨"], "0-凌晨", "3-凌晨"), ["3-晚上", "3-凌晨"]);
   assert.deepEqual(shiftSlots(slots, ["0-晚上", "0-凌晨"], "0-晚上", "1-凌晨"), []);
 });
-test("one bulk submission, group ownership, admin controls and employee ID redaction", () => {
+test("bulk submission needs only operator names, respects group ownership and hides names across groups", () => {
   const s = meetingDemo(now);
   const item = {
     groupId: "g1",
     desired: 2,
     title: "任务",
     slotIds: ["2-晚上"],
-    operator: { name: "演示甲", employeeId: "PRIVATE-123" },
+    operator: { name: "演示甲" },
     taskTags: ["开箱", "过点"],
     high: true,
   };
-  const next = act(s, "save", { items: [item, item] }, demoContact);
+  const legacy = { ...item, operator: { ...item.operator, employeeId: "PRIVATE-123" } };
+  const next = act(s, "save", { items: [item, legacy] }, demoContact);
   assert.equal(multi(next).demands.length, multi(s).demands.length + 2);
   const d = multi(next).demands.at(-1)!;
+  assert.deepEqual(d.operator, { name: "演示甲" });
   assert.equal(d.high, false);
   assert.throws(() => act(s, "save", { items: [item, { ...item, groupId: "g2" }] }, demoContact), /本组/);
   assert.throws(() => act(s, "save", { items: [{ ...item, slotIds: ["5-上午"] }] }), /时段/);
@@ -86,8 +88,8 @@ test("one bulk submission, group ownership, admin controls and employee ID redac
     { ...demoContact, groupId: "g2" },
     { ...demoContact, userId: "", role: "visitor" as const },
   ])
-    assert.ok(!JSON.stringify(serializePublic(out, actor, now, true)).includes("PRIVATE-123"));
-  assert.ok(JSON.stringify(serializePublic(out, demoContact, now, true)).includes("PRIVATE-123"));
+    assert.ok(!JSON.stringify(serializePublic(out, actor, now, true)).includes("演示甲"));
+  assert.ok(JSON.stringify(serializePublic(out, demoContact, now, true)).includes("演示甲"));
 });
 test("high priority and continuous slots, overage vs unfulfilled machine hours, re-slot preserves original demand", () => {
   const s = meetingDemo(now),
@@ -163,7 +165,7 @@ test("routine protection shares eight servers among ten groups separately; a con
         { type: "request.review", id: created.requests.at(-1)!.id, approve: true, preempt: true, note: "抢占" },
         now,
       ),
-    /常态专用/,
+    /常占柜/,
   );
 });
 test("either publication order leaves no overlaps and no gap outside the task", () => {

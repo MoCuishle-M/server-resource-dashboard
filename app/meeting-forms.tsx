@@ -126,7 +126,7 @@ export function Setup({
         </div>
         <div className="wm-line">
           <strong>白天常态分配</strong>
-          <span>常态专用 {resources.filter((r) => reserved.includes(rackOf(r)) && routineIds.includes(r.id)).length} 台</span>
+          <span>常占柜 {resources.filter((r) => reserved.includes(rackOf(r)) && routineIds.includes(r.id)).length} 台</span>
           <span>白天合计 {routineIds.length} 台</span>
           <span>
             可排多机 {resources.filter((r) => routineIds.includes(r.id) && !reserved.includes(rackOf(r))).length} 台
@@ -168,7 +168,7 @@ export function Setup({
                     }}
                   >
                     <option value="normal">常态 + 多机</option>
-                    <option value="reserved">常态专用</option>
+                    <option value="reserved">常占柜</option>
                     <option value="off">不参与</option>
                   </select>
                 </div>
@@ -253,7 +253,7 @@ type Entry = {
   desired: number | string;
   slotIds: string[];
   taskTags: string[];
-  operator: { name: string; employeeId: string };
+  operator: { name: string };
 };
 export function DemandForm({
   s,
@@ -285,7 +285,7 @@ export function DemandForm({
     desired: 1,
     slotIds: multi && slot ? [slot] : [],
     taskTags: [],
-    operator: { name: "", employeeId: "" },
+    operator: { name: "" },
   });
   const [rows, setRows] = useState<Entry[]>([d ? { ...blank(), ...d } : blank()]);
   const edit = (i: number, patch: Partial<Entry>) => setRows(rows.map((x, n) => (n === i ? { ...x, ...patch } : x)));
@@ -316,7 +316,7 @@ export function DemandForm({
                 </select>
               </label>
               <label className="field">
-                <span>{multi ? "机器台数" : "申请台数（不含专用柜）"}</span>
+                <span>{multi ? "机器台数" : "申请台数（不含常占柜）"}</span>
                 <input
                   type="number"
                   required
@@ -327,26 +327,15 @@ export function DemandForm({
                 />
               </label>
               {multi && (
-                <>
-                  <label className="field">
-                    <span>使用人</span>
-                    <input
-                      required
-                      maxLength={80}
-                      value={r.operator.name}
-                      onChange={(e) => edit(i, { operator: { ...r.operator, name: e.target.value } })}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>工号</span>
-                    <input
-                      required
-                      maxLength={50}
-                      value={r.operator.employeeId}
-                      onChange={(e) => edit(i, { operator: { ...r.operator, employeeId: e.target.value } })}
-                    />
-                  </label>
-                </>
+                <label className="field">
+                  <span>使用人</span>
+                  <input
+                    required
+                    maxLength={80}
+                    value={r.operator.name}
+                    onChange={(e) => edit(i, { operator: { name: e.target.value } })}
+                  />
+                </label>
               )}
               {rows.length > 1 && (
                 <button

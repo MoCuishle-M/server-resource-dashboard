@@ -1163,7 +1163,7 @@ export function mutate(
       const previous = old.get(b.id);
       if (previous?.status === "scheduled" && previous.resourceId === b.resourceId && previous.startAt <= b.startAt
         && previous.endAt >= b.endAt && previous.priority === b.priority) continue;
-      if (protectedRange(s,b.resourceId,b)) fail("常态专用柜不能安排多机或抢占任务",409);
+      if (protectedRange(s,b.resourceId,b)) fail("常占柜不能安排多机或抢占任务",409);
     }
   }
   s.revision++;

@@ -11,11 +11,11 @@ try {
   const modal = page.getByRole("dialog");
   await page.goto(base + "/demo?meeting");
   await expect(page.locator(".wm-routine")).toBeVisible();
-  await btn("常态专用柜 12").click();
+  await btn("常占柜 12").click();
   await page.getByLabel("柜 12 用途").selectOption("normal");
   await page.getByLabel("柜 09 用途").selectOption("reserved");
   await btn("保存范围").click();
-  await expect(btn("常态专用柜 09")).toBeVisible();
+  await expect(btn("常占柜 09")).toBeVisible();
   await btn("新建周计划").click();
   await expect(page.getByLabel("柜 09 用途")).toHaveValue("reserved");
   await expect(page.getByLabel("柜 12 用途")).toHaveValue("normal");
@@ -79,23 +79,31 @@ try {
   await btn("填写需求").click();
   await expect(modal.getByLabel("使用组")).toBeDisabled();
   await modal.getByLabel("使用人").fill("小王");
-  await modal.getByLabel("工号").fill("X0001");
+  await expect(modal.getByLabel("工号")).toHaveCount(0);
   await modal.getByLabel("任务详情").fill("我的新任务");
   await modal.getByRole("button", { name: /周四 .*21:00/ }).click();
   await btn("保存需求").click();
   await expect(page.locator(".wm-list")).toContainText("我的新任务");
-  await expect(page.locator(".wm-list")).not.toContainText("EX001");
+  await expect(page.locator(".wm-list")).toContainText("小王");
+  await expect(page.locator(".wm-list")).not.toContainText("演示用户2");
+  const created = page.locator(".wm-list tr").filter({ hasText: "我的新任务" });
+  await created.getByRole("button", { name: "编辑" }).click();
+  await expect(modal.getByLabel("使用人")).toHaveValue("小王");
+  await expect(modal.getByLabel("工号")).toHaveCount(0);
+  await modal.getByLabel("使用人").fill("小李");
+  await btn("保存需求").click();
+  await expect(created).toContainText("小李");
   await btn("白天常态分配").click();
   await expect(btn("修改本组需求")).toBeVisible();
   await page.goto(base + "/demo?meeting=contact");
   await expect(page.getByLabel("演示角色")).toHaveValue("contact");
-  await expect(btn(/常态专用柜/)).toHaveCount(0);
+  await expect(btn(/常占柜/)).toHaveCount(0);
   await expect(btn("分配范围")).toHaveCount(0);
   await expect(btn(/核对发布/)).toHaveCount(0);
   await btn("填写本组需求").click();
   await expect(modal.getByLabel("使用组")).toBeDisabled();
   await expect(modal.getByLabel("使用组")).toHaveValue("g1");
-  await modal.getByLabel(/申请台数/).fill("3");
+  await modal.getByLabel("申请台数（不含常占柜）", { exact: true }).fill("3");
   await modal.getByLabel("本周需求").fill("本周训练验证");
   await btn("保存需求").click();
   await expect(page.locator(".wm-own")).toContainText("本周训练验证");
@@ -113,7 +121,7 @@ try {
   await expect(page.locator(".wm-slot")).toHaveCount(16);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
-  console.log("PASS: contact entry, employee ID filtering, visitor, narrow display");
+  console.log("PASS: contact entry and edit without employee ID, operator privacy, visitor, narrow display");
 } finally {
   await browser.close();
 }

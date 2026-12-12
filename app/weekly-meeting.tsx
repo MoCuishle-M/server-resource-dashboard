@@ -221,7 +221,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     else void adjust(d, { slotIds: slots });
   }
   const canAdd = canEdit && (admin || w.participantGroupIds.includes(s.actor.groupId));
-  const rackLabel = w.meeting!.reservedRacks.length ? "常态专用柜 " + w.meeting!.reservedRacks.join("、") : "未设专用柜";
+  const rackLabel = w.meeting!.reservedRacks.length ? "常占柜 " + w.meeting!.reservedRacks.join("、") : "未设常占柜";
   const names = (id: string) => groupName(s, id);
   const publishedGroups = (d: WorkspaceDemand) =>
     [...new Set(result.live.get(d.id)?.map((b) => names(b.groupId)))].join("、");
@@ -518,7 +518,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           <>
             <div className="wm-board-head">
               {manage && !p.publishedAt ? (
-                <button className="wm-config" disabled={busy || dirty} onClick={configure} title="配置常态专用柜">
+                <button className="wm-config" disabled={busy || dirty} onClick={configure} title="配置常占柜">
                   {rackLabel} <SlidersHorizontal size={14} />
                 </button>
               ) : (
@@ -531,7 +531,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                     其他柜 {day.groups.reduce((n, g) => n + g.count, 0)} / {day.flex.length} 台
                   </span>
                   {day.shortage > 0 && <b className="wm-error">超出 {day.shortage} 台</b>}
-                  {day.noGuarantee && <b className="wm-error">专用柜无全时可用机器</b>}
+                  {day.noGuarantee && <b className="wm-error">常占柜无全时可用机器</b>}
                 </>
               )}
             </div>
@@ -539,7 +539,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
               <table>
                 <thead>
                   <tr>
-                    {["使用组", "本周需求", "申请", "协商台数", "专用柜保障", "其他柜分配"].map((x) => (
+                    {["使用组", "本周需求", "申请", "协商台数", "常占柜保障", "其他柜分配"].map((x) => (
                       <th key={x}>{x}</th>
                     ))}
                     {manage && <th />}
@@ -655,10 +655,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                           ))}
                           <small>{d.title}</small>
                         </td>
-                        <td>
-                          {d.operator?.name || "—"}
-                          <small>{d.operator?.employeeId}</small>
-                        </td>
+                        <td>{d.operator?.name || "—"}</td>
                         <td>
                           {times.map((t) => (
                             <div key={t.id}>{slotLabel(t)}</div>
@@ -835,7 +832,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   <strong>{names(g.groupId)}</strong>
                   <div>
                     {resourceNames(s, g.assigned) || "—"}
-                    <small>专用柜　{resourceNames(s, g.reserved) || "—"}</small>
+                    <small>常占柜　{resourceNames(s, g.reserved) || "—"}</small>
                   </div>
                 </div>
               ))}
