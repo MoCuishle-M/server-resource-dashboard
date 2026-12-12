@@ -1,0 +1,223 @@
+import type { Actor, State, UsageRequest, WeeklyPlan, WeeklyServerRow, WorkspaceDemand } from "./types";
+import type { TimelineRange } from "./schedule";
+import { overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { isReserved, meetingMulti, meetingRoutine, routineIntervals } from "./weekly-meeting";
+
+type Fail = (msg: string, status?: number) => never;
+
+function add(
+  s: State,
+  p: WeeklyPlan,
+  actor: Actor,
+  now: string,
+  entry: Pick<UsageRequest, "groupId" | "purpose" | "weeklyDemandId" | "priority" | "weeklySection">,
+  resourceId: string,
+  ranges: TimelineRange[],
+) {
+  if (!ranges.length) return;
+  const requestId = crypto.randomUUID();
+  s.requests.push({
+    id: requestId,
+    weeklyPlanId: p.id,
+    ...entry,
+    resourceIds: [resourceId],
+    startAt: ranges[0].startAt,
+    endAt: ranges[ranges.length - 1].endAt,
+    status: "approved",
+    applicantId: actor.userId,
+    applicantName: actor.displayName,
+    createdAt: now,
+    reviewedAt: now,
+    reviewer: actor.displayName,
+    reviewNote: p.weekStart + " 周排期",
+  });
+  for (const { startAt, endAt } of ranges)
+    s.bookings.push({
+      id: crypto.randomUUID(),
+      requestId,
+      resourceId,
+      groupId: entry.groupId,
+      purpose: entry.purpose,
+      startAt,
+      endAt,
+      priority: entry.priority,
+      status: "scheduled",
+      parentId: "",
+      createdAt: now,
+      updatedAt: now,
+    });
+}
+
+export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: string, fail: Fail) {
+  const w = p.v2!,
+    day = w.sections.day;
+  if (day.published) fail("常态分配已生效，请到使用排期调整", 409);
+  const { groups, shortage, noGuarantee } = meetingRoutine(s, p, now);
+  if (noGuarantee) fail("常态专用柜本周没有可全时使用的机器", 409);
+  if (shortage) fail("协商数超出可分配台数，请先调整", 409);
+  const rows: WeeklyServerRow[] = [];
+  for (const { groupId, d, assigned, reserved, count } of groups) {
+    if (d) {
+      d.negotiated = count;
+      d.publishedAt = now;
+    }
+    for (const id of [...assigned, ...reserved]) {
+      let row = rows.find((x) => x.resourceId === id);
+      if (!row) {
+        row = { resourceId: id, assignments: [], specialNote: "" };
+        rows.push(row);
+      }
+      row.assignments.push({ groupId, purpose: d?.title || "常态分配", demandId: d?.id });
+    }
+  }
+  if (!rows.length) fail("尚无常态分配");
+  for (const row of rows) {
+    const r = s.resources.find((x) => x.id === row.resourceId)!;
+    if (row.assignments.length > 1) {
+      r.sharingMode = "shared";
+      r.updatedAt = now;
+    }
+    const pieces = routineIntervals(s, p, r, now);
+    for (const a of row.assignments)
+      add(
+        s,
+        p,
+        actor,
+        now,
+        { groupId: a.groupId, purpose: a.purpose, weeklyDemandId: a.demandId, priority: "normal", weeklySection: "day" },
+        r.id,
+        pieces,
+      );
+  }
+  p.rows = structuredClone(rows);
+  day.rows = rows;
+  day.status = "published";
+  day.published = {
+    publishedAt: now,
+    demands: structuredClone(day.demands),
+    rows: structuredClone(rows),
+    allocations: [],
+    slots: [],
+  };
+}
+
+// Only subtract the new window from normal routine bookings. Never recreate the rest of the week.
+function pauseRoutine(s: State, p: WeeklyPlan, id: string, slot: TimelineRange, now: string, fail: Fail) {
+  const affected = s.bookings.filter((b) => b.resourceId === id && b.status === "scheduled" && overlaps(b, slot));
+  for (const b of affected) {
+    const q = s.requests.find((x) => x.id === b.requestId);
+    if (!q || q.weeklyPlanId !== p.id || q.weeklySection !== "day" || b.priority !== "normal" || q.pendingExtension)
+      fail("目标时段已有排期，请刷新后核对", 409);
+    const [first, ...tails] = subtractRanges(b, [slot]);
+    if (first) Object.assign(b, first);
+    else b.status = "cancelled";
+    b.updatedAt = now;
+    for (const t of tails) s.bookings.push({ ...b, ...t, id: crypto.randomUUID(), parentId: b.id, createdAt: now });
+    if (!s.bookings.some((x) => x.requestId === b.requestId && x.status === "scheduled" && x.endAt > now))
+      q.status = "cancelled";
+  }
+}
+
+export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string, selected: string[], fail: Fail) {
+  const w = p.v2!,
+    multi = w.sections.multi;
+  const { assignments } = meetingMulti(s, p, now);
+  if (!selected.length || selected.some((id) => !assignments.has(id)))
+    fail("所选任务已发布、时段已开始或机器不足，请重新核对", 409);
+  const snapshot = (multi.published ??= {
+    publishedAt: now,
+    slots: structuredClone(w.slots),
+    demands: [],
+    allocations: [],
+    rows: [],
+  });
+  for (const d of multi.demands.filter((d) => selected.includes(d.id))) {
+    const ids = assignments.get(d.id)!;
+    d.publishedAt = now;
+    d.negotiated = ids.length;
+    snapshot.demands.push(structuredClone(d));
+    for (const slot of w.slots.filter((t) => d.slotIds.includes(t.id))) {
+      snapshot.allocations.push({ demandId: d.id, slotId: slot.id, resourceIds: ids.slice(), locked: true });
+      for (const id of ids) {
+        pauseRoutine(s, p, id, slot, now, fail);
+        add(
+          s,
+          p,
+          actor,
+          now,
+          {
+            groupId: d.groupId,
+            purpose: d.title,
+            priority: d.high ? "high" : "normal",
+            weeklySection: "multi",
+            weeklyDemandId: d.id,
+          },
+          id,
+          [slot],
+        );
+      }
+    }
+  }
+  multi.allocations = structuredClone(snapshot.allocations);
+  multi.status = "published";
+  snapshot.publishedAt = now;
+}
+
+// Keep the published index used by timeline moves aligned with reassignments.
+// A reassignment of only one machine must not change the rest of a multi-machine task.
+export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string) {
+  if (!q.weeklyPlanId) return;
+  const w = s.weeklyPlans.find((p) => p.id === q.weeklyPlanId)?.v2;
+  if (!w?.meeting) return;
+  if (q.weeklySection === "day") {
+    for (const row of w.sections.day.published?.rows ?? []) {
+      if (!q.resourceIds.includes(row.resourceId)) continue;
+      for (const a of row.assignments)
+        if (a.groupId === oldGroup) Object.assign(a, { groupId: q.groupId, purpose: q.purpose });
+      row.assignments = row.assignments.filter((a, i, all) => all.findIndex((x) => x.groupId === a.groupId) === i);
+    }
+    return;
+  }
+  const multi = w.sections.multi,
+    snap = multi.published;
+  const source = snap?.demands.find((d) => d.id === q.weeklyDemandId);
+  if (!snap || !source) return;
+  const active = s.requests.filter(
+    (r) => r.weeklyPlanId === q.weeklyPlanId && r.weeklyDemandId === source.id && r.status === "approved",
+  );
+  if (active.every((r) => r.groupId === q.groupId && r.purpose === q.purpose)) {
+    source.groupId = q.groupId;
+    source.title = q.purpose;
+    return;
+  }
+  const slot = snap.slots.find((t) => t.startAt === q.startAt && t.endAt === q.endAt);
+  const allocation = snap.allocations.find((a) => a.slotId === slot?.id && a.demandId === source.id);
+  if (!slot || !allocation) return;
+  const ids = allocation.resourceIds.filter((id) => q.resourceIds.includes(id));
+  if (!ids.length) return;
+  allocation.resourceIds = allocation.resourceIds.filter((id) => !ids.includes(id));
+  const segment: WorkspaceDemand = {
+    ...source,
+    id: crypto.randomUUID(),
+    originalDemandId: source.originalDemandId ?? source.id,
+    groupId: q.groupId,
+    title: q.purpose,
+    continuous: false,
+    slotIds: [slot.id],
+    negotiated: ids.length,
+  };
+  q.weeklyDemandId = segment.id;
+  snap.demands.push(segment);
+  snap.allocations.push({ ...allocation, demandId: segment.id, resourceIds: ids });
+  multi.allocations = structuredClone(snap.allocations);
+}
+
+export function protectedRange(s: State, id: string, range: TimelineRange) {
+  const r = s.resources.find((x) => x.id === id);
+  return (
+    !!r &&
+    s.weeklyPlans.some(
+      (p) => p.v2?.meeting && p.resourceIds?.includes(id) && isReserved(p, r) && overlaps(range, workspaceRange(p)),
+    )
+  );
+}

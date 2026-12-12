@@ -1,0 +1,411 @@
+"use client";
+import { useContext, useEffect, useState, type ReactNode } from "react";
+import { Plus, X } from "lucide-react";
+import { FeedbackContext, OperationFeedback } from "./operation-feedback";
+import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
+import { consecutive, duration, meetingGroups, meetingBounds, rackOf } from "@/lib/weekly-meeting";
+import type { Action, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
+
+export type Run = (a: Action, msg?: string) => Promise<boolean>;
+export const groupName = (s: PublicState, id: string) => s.groups.find((g) => g.id === id)?.name ?? id;
+export const slotDay = (t: WeeklySlot) => t.label.slice(0, 2);
+export const slotClock = (t: WeeklySlot) =>
+  chinaStamp(t.startAt).slice(11) +
+  "–" +
+  (chinaStamp(t.endAt).slice(11) === "00:00" ? "24:00" : chinaStamp(t.endAt).slice(11));
+export const slotLabel = (t: WeeklySlot) =>
+  slotDay(t) +
+  (t.id.endsWith("凌晨") ? "次日 " : " ") +
+  chinaStamp(t.startAt).slice(5, 10).replace("-", "/") +
+  " " +
+  slotClock(t);
+export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const [node, setNode] = useState<HTMLDialogElement | null>(null),
+    feedback = useContext(FeedbackContext);
+  useEffect(() => {
+    if (!node) return;
+    node.showModal();
+    return () => node.close();
+  }, [node]);
+  return (
+    <dialog
+      className="modal modal-wide weekly-dialog wm-dialog"
+      ref={setNode}
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+    >
+      <header>
+        <h2>{title}</h2>
+        <button className="icon-button" aria-label="关闭" onClick={close}>
+          <X size={18} />
+        </button>
+      </header>
+      {node && feedback?.notice?.dialog === node && (
+        <OperationFeedback insideDialog notice={feedback.notice} onClose={() => feedback.setNotice(null)} />
+      )}
+      {children}
+    </dialog>
+  );
+}
+const flip = (arr: string[], v: string) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
+export function Setup({
+  s,
+  week,
+  plan,
+  close,
+  save,
+  busy,
+}: {
+  s: PublicState;
+  week: string;
+  plan?: WeeklyPlan;
+  close: () => void;
+  save: (a: Action) => Promise<void>;
+  busy: boolean;
+}) {
+  const prev =
+    plan ??
+    s.weeklyPlans
+      .filter((p) => p.weekStart < week && p.v2?.meeting)
+      .sort((a, b) => b.weekStart.localeCompare(a.weekStart))[0];
+  const [editRevision] = useState(s.revision);
+  const pool = s.resources.filter(blueA5);
+  const racks = Array.from(new Set(pool.map(rackOf))).sort();
+  const [date, setDate] = useState(week);
+  const [selected, setSelected] = useState(
+    racks.filter((id) =>
+      !prev ? ["02", "09", "11", "12"].includes(id) : pool.some((r) => rackOf(r) === id && prev.resourceIds?.includes(r.id)),
+    ),
+  );
+  const [reserved, setReserved] = useState(
+    (prev?.v2?.meeting?.reservedRacks ?? ["12"]).filter((id) => selected.includes(id)),
+  );
+  const [groups, setGroups] = useState(
+    meetingGroups(s)
+      .filter((g) => !prev || prev.v2?.participantGroupIds.includes(g.id))
+      .map((g) => g.id),
+  );
+  const resources = pool.filter((r) => selected.includes(rackOf(r)));
+  const [checked, setChecked] = useState(prev?.resourceIds ?? pool.filter((r) => r.status === "available").map((r) => r.id));
+  const routineIds = resources.filter((r) => checked.includes(r.id) && r.status === "available").map((r) => r.id);
+  return (
+    <Dialog title={plan ? "分配范围" : "新建周计划"} close={close}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save({
+            type: plan ? "weekly.meeting.config" : "weekly.meeting.create",
+            planId: plan?.id,
+            editRevision,
+            section: "multi",
+            weekStart: date,
+            groups,
+            resourceIds: routineIds,
+            reservedRacks: reserved,
+          });
+        }}
+      >
+        <div className="wm-line">
+          <label>
+            周一　
+            <input
+              type="date"
+              aria-label="周一日期"
+              required
+              value={date}
+              disabled={!!plan}
+              step={7}
+              min="2020-01-06"
+              onChange={(e) => setDate(e.target.value)}
+            />
+          </label>
+          {date && <span>14:00 至 {chinaStamp(meetingBounds(date).endAt).replaceAll("-", "/")}</span>}
+        </div>
+        <div className="wm-line">
+          <strong>白天常态分配</strong>
+          <span>常态专用 {resources.filter((r) => reserved.includes(rackOf(r)) && routineIds.includes(r.id)).length} 台</span>
+          <span>白天合计 {routineIds.length} 台</span>
+          <span>
+            可排多机 {resources.filter((r) => routineIds.includes(r.id) && !reserved.includes(rackOf(r))).length} 台
+          </span>
+        </div>
+        <div className="wm-racks">
+          {racks.map((id) => {
+            const nodes = pool
+              .filter((r) => rackOf(r) === id)
+              .sort((a, b) => a.ip.localeCompare(b.ip, "en", { numeric: true }));
+            const ids = nodes.filter((r) => r.status === "available").map((r) => r.id),
+              on = selected.includes(id);
+            return (
+              <div key={id} className={reserved.includes(id) ? "wm-reserved" : ""}>
+                <div className="wm-line">
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={"全选柜 " + id}
+                      disabled={!on || !ids.length}
+                      checked={on && !!ids.length && ids.every((x) => routineIds.includes(x))}
+                      ref={(el) => {
+                        if (el) el.indeterminate = on && ids.some((x) => routineIds.includes(x)) && !el.checked;
+                      }}
+                      onChange={(e) =>
+                        setChecked([...checked.filter((x) => !ids.includes(x)), ...(e.target.checked ? ids : [])])
+                      }
+                    />{" "}
+                    柜 {id}
+                  </label>
+                  <select
+                    aria-label={"柜 " + id + " 用途"}
+                    value={!on ? "off" : reserved.includes(id) ? "reserved" : "normal"}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setSelected([...selected.filter((x) => x !== id), ...(value !== "off" ? [id] : [])]);
+                      setReserved([...reserved.filter((x) => x !== id), ...(value === "reserved" ? [id] : [])]);
+                      if (value !== "off" && !ids.some((x) => checked.includes(x))) setChecked([...checked, ...ids]);
+                    }}
+                  >
+                    <option value="normal">常态 + 多机</option>
+                    <option value="reserved">常态专用</option>
+                    <option value="off">不参与</option>
+                  </select>
+                </div>
+                <div className="wm-nodes">
+                  {nodes.map((r) => (
+                    <label key={r.id} title={r.name + " · " + r.ip}>
+                      <input
+                        type="checkbox"
+                        disabled={!on || r.status !== "available"}
+                        checked={on && routineIds.includes(r.id)}
+                        onChange={() => setChecked(flip(checked, r.id))}
+                      />
+                      {r.ip}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {!racks.length && <p className="notice">没有可选的蓝区 A5 裸机</p>}
+        <strong>参与组 · {groups.length}</strong>
+        <div className="wm-line">
+          {meetingGroups(s).map((g) => (
+            <label key={g.id}>
+              <input type="checkbox" checked={groups.includes(g.id)} onChange={() => setGroups(flip(groups, g.id))} />{" "}
+              {g.name}
+            </label>
+          ))}
+        </div>
+        <footer className="modal-footer">
+          <button type="button" className="button" onClick={close}>
+            取消
+          </button>
+          <button className="button primary" disabled={busy || !groups.length || !routineIds.length}>
+            {plan ? "保存范围" : "开始收集"}
+          </button>
+        </footer>
+      </form>
+    </Dialog>
+  );
+}
+
+export function Slots({
+  slots,
+  ids,
+  onChange,
+  now,
+}: {
+  slots: WeeklySlot[];
+  ids: string[];
+  onChange: (v: string[]) => void;
+  now: string;
+}) {
+  return (
+    <div className="wm-times">
+      <strong>参考时段 · {duration(slots, ids)} 小时</strong>
+      <div>
+        {slots.map((t) => (
+          <button
+            type="button"
+            key={t.id}
+            aria-pressed={ids.includes(t.id)}
+            disabled={t.startAt < now && !ids.includes(t.id)}
+            onClick={() => onChange(slots.filter((x) => flip(ids, t.id).includes(x.id)).map((x) => x.id))}
+          >
+            {slotLabel(t)}
+          </button>
+        ))}
+      </div>
+      {ids.length > 1 && !consecutive(slots, ids) && (
+        <small className="wm-error">多段连用需首尾相接，分开使用请再加一项。</small>
+      )}
+    </div>
+  );
+}
+
+type Entry = {
+  id?: string;
+  groupId: string;
+  title: string;
+  desired: number | string;
+  slotIds: string[];
+  taskTags: string[];
+  operator: { name: string; employeeId: string };
+};
+export function DemandForm({
+  s,
+  p,
+  multi,
+  d,
+  slot,
+  close,
+  busy,
+  save,
+}: {
+  s: PublicState;
+  p: WeeklyPlan;
+  multi: boolean;
+  d?: WorkspaceDemand;
+  slot?: string;
+  close: () => void;
+  busy: boolean;
+  save: (items: Entry[]) => Promise<void>;
+}) {
+  const w = p.v2!,
+    admin = s.actor.role === "admin";
+  const groups = w.participantGroupIds.filter(
+    (id) => (admin || id === s.actor.groupId) && (multi || d || !w.sections.day.demands.some((x) => x.groupId === id)),
+  );
+  const blank = (): Entry => ({
+    groupId: !multi && slot ? slot : groups[0],
+    title: "",
+    desired: 1,
+    slotIds: multi && slot ? [slot] : [],
+    taskTags: [],
+    operator: { name: "", employeeId: "" },
+  });
+  const [rows, setRows] = useState<Entry[]>([d ? { ...blank(), ...d } : blank()]);
+  const edit = (i: number, patch: Partial<Entry>) => setRows(rows.map((x, n) => (n === i ? { ...x, ...patch } : x)));
+  return (
+    <Dialog title={(d ? "编辑" : "填写") + (multi ? "多机任务" : "常态需求")} close={close}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(rows.map((r) => ({ ...r, desired: Number(r.desired) })));
+        }}
+      >
+        {rows.map((r, i) => (
+          <div className="wm-entry" key={i}>
+            <div className="wm-line">
+              <label className="field">
+                <span>使用组</span>
+                <select
+                  aria-label="使用组"
+                  value={r.groupId}
+                  disabled={!!d || !admin}
+                  onChange={(e) => edit(i, { groupId: e.target.value })}
+                >
+                  {groups.map((g) => (
+                    <option key={g} value={g}>
+                      {groupName(s, g)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>{multi ? "机器台数" : "申请台数（不含专用柜）"}</span>
+                <input
+                  type="number"
+                  required
+                  min={multi ? 1 : 0}
+                  max={200}
+                  value={r.desired}
+                  onChange={(e) => edit(i, { desired: e.target.value })}
+                />
+              </label>
+              {multi && (
+                <>
+                  <label className="field">
+                    <span>使用人</span>
+                    <input
+                      required
+                      maxLength={80}
+                      value={r.operator.name}
+                      onChange={(e) => edit(i, { operator: { ...r.operator, name: e.target.value } })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>工号</span>
+                    <input
+                      required
+                      maxLength={50}
+                      value={r.operator.employeeId}
+                      onChange={(e) => edit(i, { operator: { ...r.operator, employeeId: e.target.value } })}
+                    />
+                  </label>
+                </>
+              )}
+              {rows.length > 1 && (
+                <button
+                  type="button"
+                  className="text-button"
+                  aria-label="移除本项"
+                  onClick={() => setRows(rows.filter((_, j) => j !== i))}
+                >
+                  <X size={17} />
+                </button>
+              )}
+            </div>
+            <label className="field">
+              <span>{multi ? "任务详情" : "本周需求"}</span>
+              <textarea
+                rows={2}
+                required
+                maxLength={1000}
+                value={r.title}
+                onChange={(e) => edit(i, { title: e.target.value })}
+              />
+            </label>
+            {multi && (
+              <>
+                <div className="wm-line">
+                  任务标签{" "}
+                  {["开箱", "过点"].map((t) => (
+                    <label key={t}>
+                      <input
+                        type="checkbox"
+                        checked={r.taskTags.includes(t)}
+                        onChange={() => edit(i, { taskTags: flip(r.taskTags, t) })}
+                      />{" "}
+                      {t}
+                    </label>
+                  ))}
+                </div>
+                <Slots slots={w.slots} ids={r.slotIds} now={s.now} onChange={(slotIds) => edit(i, { slotIds })} />
+              </>
+            )}
+          </div>
+        ))}
+        <footer className="modal-footer">
+          {multi && !d && (
+            <button
+              className="button"
+              type="button"
+              disabled={rows.length >= 100}
+              onClick={() => setRows([...rows, blank()])}
+            >
+              <Plus size={14} />
+              再加一项
+            </button>
+          )}
+          <button className="button primary" disabled={busy || rows.some((r) => multi && !consecutive(w.slots, r.slotIds))}>
+            保存需求
+          </button>
+        </footer>
+      </form>
+    </Dialog>
+  );
+}
