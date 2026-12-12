@@ -8,7 +8,7 @@ import ResourceTypeFilter from "./resource-type-filter";
 import ListPagination, { useListPagination } from "./list-pagination";
 import { calendarRange, customRange, isDedicatedBooking, layoutBookings, layoutGroupAvailability, layoutTimeBlocks, shiftDate, timelineTicks, type TimelineRange } from "@/lib/schedule";
 import type { Actor, Booking, Group, Resource, ResourceTimeBlock, UsageRequest, WeeklyPlan } from "@/lib/types";
-import { movableBooking, previewScheduleMoves, type ScheduleMove } from "@/lib/schedule-move";
+import { availableMoveTarget, compatibleMoveTarget, movableBooking, previewScheduleMoves, type ScheduleMove } from "@/lib/schedule-move";
 import { timeBlockTitle } from "@/lib/resource-time-blocks";
 import { scheduleNoteDisplay, scheduleNotes } from "@/lib/schedule-notes";
 import { bookingAvailability, priorityLabel } from "@/lib/priority";
@@ -97,6 +97,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     ? bookings.map(b => pending.has(b.id) ? { ...b, resourceId: pending.get(b.id)! } : b)
     : bookings);
   const conflicts = preview?.schedule?.conflicts ?? [];
+  const routineChanges = preview?.schedule?.routineChanges ?? [];
   const stale = editing && moveRevision !== moveContext.revision;
   const moveProblem = moveError || (stale ? "排期已更新。请浏览最新结果后重新确认。" : preview?.error?.message ?? "");
 
@@ -158,9 +159,12 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     for (const id of ids) {
       const original = sourceBookings.get(id);
       if (!original) return;
+      const originalResource = resourceById.get(original.resourceId);
       const current = resourceById.get(pending.get(id) ?? original.resourceId);
-      if (!current) return;
-      const options = targetRack.filter(resource => nodeNumber(resource) === nodeNumber(current));
+      if (!current || !originalResource) return;
+      const node = nodeNumber(current);
+      const options = targetRack.filter(resource => nodeNumber(resource) === node && availableMoveTarget(resource)
+        && compatibleMoveTarget(originalResource, resource));
       const newResource = sourceIds.size === 1 ? target : options.length === 1 ? options[0] : undefined;
       if (!newResource) {
         setMoveError(`目标柜无法匹配 ${current.ip} 的节点号。可以逐台拖动，或在核对区逐条指定。`);
@@ -282,7 +286,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
       {moveSelection.length > 0 && <div className="section-tools">
         <select aria-label="移动到目标机器" value={destination} onChange={event => setDestination(event.target.value)}>
           <option value="">选择目标机器</option>
-          {scheduleResources.filter(resource => resource.status === "available" && !resource.hidden)
+          {scheduleResources.filter(availableMoveTarget)
             .map(resource => <option key={resource.id} value={resource.id}>{resource.ip} · {resource.name}</option>)}
         </select>
         <button type="button" className="button small" disabled={!destination}
@@ -302,11 +306,20 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
               setMoves(items => items.flatMap(item => item.bookingId !== move.bookingId ? [item]
                 : resourceId === booking?.resourceId ? [] : [{ ...item, resourceId }]));
               setMoveError("");
-            }}>{scheduleResources.filter(resource => resource.status === "available" && !resource.hidden)
+            }}>{scheduleResources.filter(availableMoveTarget)
               .map(resource => <option key={resource.id} value={resource.id}>{resource.ip}</option>)}</select>
             <button type="button" className="text-button" onClick={() => setMoves(items => items.filter(item => item.bookingId !== move.bookingId))}>撤销此项</button>
           </li>;
         })}</ul>
+        {routineChanges.length > 0 && <>
+          <strong>同时调整的常态分配</strong>
+          <ul className="schedule-move-list" aria-label="常态分配变更">{routineChanges.map(change =>
+            <li key={JSON.stringify(change)}>
+              <strong>{change.kind === "pause" ? "暂停" : "恢复"}</strong>
+              {groupName(change.groupId)} · {change.purpose} · {resourceById.get(change.resourceId)?.ip ?? change.resourceId} · {fullTime(change.startAt)}–{fullTime(change.endAt)}
+            </li>
+          )}</ul>
+        </>}
         <button type="button" className="button primary" disabled={!preview?.schedule || !!conflicts.length || !!stale || moveContext.busy}
           onClick={async () => { if (await moveContext.commit(moves, moveRevision, setMoveError)) endAdjustment(); }}>确认调整</button>
       </>}
@@ -404,7 +417,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
             })}
             {elevated.map(({ booking: b, lane, left, width, continuesBefore, continuesAfter }) => {
               const { label: bookingLabel, status, isBlocked } = bookingText(b, r);
-              const label = b.priority === "normal" ? `多机任务 · ${bookingLabel}` : bookingLabel;
+              const label = b.priority === "normal" && isDedicatedBooking(b) ? `多机任务 · ${bookingLabel}` : bookingLabel;
               const editable = !!onPriority && b.status === "scheduled" && b.endAt > now;
               const eligibleForMove = !!moveContext && movableBooking(sourceBookings.get(b.id) ?? b, requestById.get(b.requestId), now);
               const canMove = editing && eligibleForMove;

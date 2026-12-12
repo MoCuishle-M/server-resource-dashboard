@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyState, mutate } from "../lib/domain";
-import { rebuildWorkspaceBookings } from "../lib/weekly-workspace";
+import { rebuildWorkspaceBookings, sectionIssues } from "../lib/weekly-workspace";
 import { previewScheduleMoves } from "../lib/schedule-move";
 import type { Actor, State, WeeklyPlan, WorkspaceDemand, WorkspaceSection } from "../lib/types";
 
@@ -51,12 +51,13 @@ test("time blocks on a target prevent even a partial batch from taking effect", 
   assert.equal(valid.bookings[0].resourceId, b.id);
 });
 
-function weeklyFixture() {
+function weeklyFixture(overrides: Partial<WorkspaceDemand> = {}) {
   const s = resources();
   const [a, b] = s.resources;
   const slot = { id: "monday", label: "周一晚", startAt, endAt, enabled: true, saturdayDay: false };
   const demand: WorkspaceDemand = { id: "d1", title: "周多机任务", groupId: "g1", desired: 1, negotiated: 1,
-    slotIds: [slot.id], continuous: false, sameRackCount: 1, shareCount: 0, model: "", requirements: "", applicantName: "" };
+    slotIds: [slot.id], continuous: false, sameRackCount: 1, shareCount: 0, model: "", requirements: "", applicantName: "", ...overrides };
+  const resourceIds = s.resources.slice(0, demand.negotiated).map(r => r.id);
   const rows = [a, b].map(resource => ({ resourceId: resource.id, specialNote: "",
     assignments: [{ groupId: "g2", purpose: "白天常态分配" }] }));
   const section = (demands: WorkspaceSection["demands"], allocations: WorkspaceSection["allocations"], rows: WorkspaceSection["rows"]): WorkspaceSection => ({
@@ -67,7 +68,7 @@ function weeklyFixture() {
     allocations: [], confirmations: [], deferred: [], createdAt: now, updatedAt: now, publishedAt: now,
     v2: { version: 2, startAt: "2026-12-13T16:00:00.000Z", slots: [slot], participantGroupIds: ["g2"], priorityNote: "",
       previousRows: [], suppressions: [], sections: { day: section([], [], rows),
-        multi: section([demand], [{ demandId: demand.id, slotId: slot.id, resourceIds: [a.id], locked: true }], []) } } };
+        multi: section([demand], [{ demandId: demand.id, slotId: slot.id, resourceIds, locked: true }], []) } } };
   s.weeklyPlans = [plan];
   rebuildWorkspaceBookings(s, plan, now, admin);
   return s;
@@ -86,4 +87,74 @@ test("weekly moves update published allocations and restore routine use on the o
   assert.deepEqual(inSlot(result).sort(), [["g1", b.id], ["g2", a.id]]);
   rebuildWorkspaceBookings(result, plan, now, admin);
   assert.deepEqual(inSlot(result).sort(), [["g1", b.id], ["g2", a.id]]);
+});
+
+test("review shows exact routine intervals and the audit captures all changed bookings, including split rows", () => {
+  const s = weeklyFixture();
+  const [a, b] = s.resources;
+  const task = s.bookings.find(x => x.purpose === "周多机任务")!;
+  const routine = s.bookings.find(x => x.resourceId === b.id)!;
+  const moves = [{ bookingId: task.id, resourceId: b.id }];
+  const preview = previewScheduleMoves(s, moves, now, admin).schedule!;
+  const interval = { startAt, endAt, groupId: "g2", purpose: "白天常态分配" };
+  assert.deepEqual(preview.routineChanges, [
+    { ...interval, kind: "pause", resourceId: b.id },
+    { ...interval, kind: "restore", resourceId: a.id },
+  ]);
+  const result = act(s, "schedule.move", { moves, draftRevision: s.revision });
+  const audit = result.audits.at(-1)!;
+  assert.match(audit.summary, /调整 1 条.*暂停 1 段、恢复 1 段/);
+  assert.deepEqual(JSON.parse(audit.before), [routine, task]);
+  const after = result.bookings.filter(x => x.id === task.id || x.id === routine.id || x.parentId === routine.id
+    || (x.resourceId === a.id && x.groupId === "g2" && x.startAt === startAt));
+  assert.equal(after.length, 4);
+  assert.deepEqual(JSON.parse(audit.after), after);
+  assert.deepEqual(new Set(audit.entityId.split(",")), new Set(after.map(x => x.id)));
+  assert.equal(after.find(x => x.id === routine.id)?.endAt, startAt);
+  assert.equal(after.find(x => x.parentId === routine.id)?.startAt, endAt);
+});
+
+test("review excludes suppressed routine periods and records a fully displaced booking as cancelled", () => {
+  const s = weeklyFixture();
+  const [a, b] = s.resources;
+  const middle = "2026-12-14T14:00:00.000Z";
+  const plan = s.weeklyPlans[0];
+  plan.v2!.suppressions.push(
+    { resourceId: a.id, groupId: "g2", startAt, endAt: middle },
+    { resourceId: b.id, groupId: "g2", startAt: plan.v2!.startAt, endAt: middle },
+    { resourceId: b.id, groupId: "g2", startAt: endAt, endAt: "2026-12-21T00:00:00.000Z" },
+  );
+  rebuildWorkspaceBookings(s, plan, now, admin);
+  const task = s.bookings.find(x => x.status === "scheduled" && x.purpose === "周多机任务")!;
+  const moves = [{ bookingId: task.id, resourceId: b.id }];
+  const preview = previewScheduleMoves(s, moves, now, admin).schedule!;
+  assert.deepEqual(preview.routineChanges.map(c => [c.kind, c.startAt, c.endAt]), [
+    ["pause", middle, endAt], ["restore", middle, endAt],
+  ]);
+  const result = act(s, "schedule.move", { moves, draftRevision: s.revision });
+  const after: State["bookings"] = JSON.parse(result.audits.at(-1)!.after);
+  assert.ok(after.some(x => x.resourceId === b.id && x.groupId === "g2" && x.status === "cancelled"));
+});
+
+test("moves and weekly publication both cap the same-rack minimum at the negotiated quantity", () => {
+  const s = weeklyFixture({ desired: 8, negotiated: 1, sameRackCount: 8 });
+  const task = s.bookings.find(x => x.purpose === "周多机任务")!;
+  const moves = [{ bookingId: task.id, resourceId: s.resources[1].id }];
+  const result = act(s, "schedule.move", { moves, draftRevision: s.revision });
+  assert.deepEqual(sectionIssues(result, result.weeklyPlans[0], "multi"), []);
+});
+
+test("matching rack numbers in different rooms cannot satisfy a weekly same-rack requirement", () => {
+  const s = weeklyFixture({ desired: 2, negotiated: 2, sameRackCount: 2 });
+  const [a, b, c] = s.resources;
+  b.rack = c.rack = a.rack;
+  a.location = b.location = "A";
+  c.location = "B";
+  const task = s.bookings.find(x => x.purpose === "周多机任务" && x.resourceId === b.id)!;
+  const moves = [{ bookingId: task.id, resourceId: c.id }];
+  assert.deepEqual(sectionIssues(s, s.weeklyPlans[0], "multi"), []);
+  assert.throws(() => act(s, "schedule.move", { moves, draftRevision: s.revision }), /同柜机器数不足/);
+  c.location = "A";
+  const result = act(s, "schedule.move", { moves, draftRevision: s.revision });
+  assert.deepEqual(sectionIssues(result, result.weeklyPlans[0], "multi"), []);
 });
