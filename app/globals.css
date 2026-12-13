@@ -1342,6 +1342,17 @@ tbody tr:hover {
 .timeline-tick small { display: block; margin-top: 7px; }
 .timeline-tick.last { transform: translateX(-100%); }
 .schedule-panel { --timeline-lane-height: calc(34px * var(--font-scale, 1.3)); }
+.schedule-move-panel { display: grid; justify-items: start; gap: 10px; padding: 14px 20px; background: #f5f8fc; border-block: 1px solid var(--line); }
+.schedule-move-panel .section-tools { flex-wrap: wrap; }
+.schedule-move-panel p { margin: 0; }
+.schedule-move-conflicts, .schedule-move-list { display: grid; gap: 8px; padding-inline-start: 18px; margin: 0; }
+.schedule-move-conflicts { color: #9e3923; }
+.schedule-move-list li > * { margin-inline-end: 8px; }
+.schedule-move-warning { display: grid; gap: 8px; padding: 12px 16px; color: #8b3418; background: #fff6ed; border: 1px solid #f2caaf; border-radius: 8px; overflow-wrap: anywhere; }
+.schedule-move-warning .checkbox-label { margin-top: 0; }
+.timeline-track .timeline-booking.schedule-move-draft { border: 2px dashed #256b9a; background: #e9f4fc; color: #214f70; }
+.timeline-track .timeline-booking.schedule-move-selected { outline: 2px solid #2c6f9f; outline-offset: 2px; z-index: 7; }
+.schedule-move-target .timeline-booking[draggable="true"] { cursor: grab; }
 .timeline-track { position: relative; margin: 0 12px; min-height: calc(var(--timeline-lane-height) + 12px); }
 .timeline-guides { position: absolute; inset: 0 12px; pointer-events: none; }
 .timeline-gridline { position: absolute; top: 0; bottom: 0; border-left: 1px solid #edf1f6; pointer-events: none; }

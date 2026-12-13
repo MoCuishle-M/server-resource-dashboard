@@ -51,6 +51,20 @@ export function sectionGroups(p: WeeklyPlan, part: WeeklySectionName, sec = p.v2
 export function demandAssigned(sec: WorkspaceSection | WorkspaceSnapshot, d: WorkspaceDemand, slotId = "day") {
   return sec.allocations.find(a => a.demandId === d.id && a.slotId === slotId)?.resourceIds ?? [];
 }
+export function meetsRackRequirement(demand: WorkspaceDemand, ids: string[], pool: ReadonlyMap<string, Resource>) {
+  const minimum = Math.min(demand.sameRackCount, demand.negotiated ?? 0);
+  if (!minimum) return true;
+  const counts = new Map<string, number>();
+  for (const id of ids) {
+    const r = pool.get(id);
+    if (!r?.rack) continue;
+    const key = JSON.stringify([r.zone, r.location, r.rack]);
+    const count = (counts.get(key) ?? 0) + 1;
+    if (count >= minimum) return true;
+    counts.set(key, count);
+  }
+  return false;
+}
 export function sectionIssues(s: State, p: WeeklyPlan, part: WeeklySectionName, sec = p.v2!.sections[part], now = "") {
   const issues: string[] = [], w = p.v2!, slots = part === "day" ? [{ id: "day", ...workspaceRange(p), enabled: true }] : w.slots;
   const pool = new Map(s.resources.filter(r => p.resourceIds?.includes(r.id)).map(r => [r.id, r]));
@@ -61,9 +75,7 @@ export function sectionIssues(s: State, p: WeeklyPlan, part: WeeklySectionName, 
       const slot = slots.find(x => x.id === slotId), ids = demandAssigned(sec, d, slotId);
       if (!slot?.enabled) issues.push(`${d.title}：选择了未开放时段`);
       if (ids.length !== (d.negotiated ?? 0)) issues.push(`${d.title}：${slotId} 协商${d.negotiated ?? "待定"}台，已分配${ids.length}台`);
-      const racks = new Map<string, number>();
-      for (const id of ids) { const r = pool.get(id); if (r?.rack) { const k = `${r.zone}/${r.location}/${r.rack}`; racks.set(k, (racks.get(k) ?? 0) + 1); } }
-      if ((d.negotiated ?? 0) > 0 && Math.max(0, ...racks.values()) < Math.min(d.sameRackCount, d.negotiated ?? 0)) issues.push(`${d.title}：未满足同柜要求`);
+      if (!meetsRackRequirement(d, ids, pool)) issues.push(`${d.title}：未满足同柜要求`);
     }
     if (part === "multi" && d.continuous) {
       const chosen = d.slotIds.map(id => w.slots.find(x => x.id === id)!).filter(Boolean).sort((a, b) => a.startAt.localeCompare(b.startAt));
