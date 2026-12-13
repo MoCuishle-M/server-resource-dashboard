@@ -1,4 +1,5 @@
 import type { Action, Actor, State, WeeklyAllocation, WeeklyDemand, WeeklyLine, WeeklyPlan } from "./types";
+import { applyMeeting } from "./weekly-meeting-actions";
 import { calendarRange } from "./schedule";
 import { checkWeeklyPlan, demandRange, suggestWeeklyPlan, weeklyCategoryLabels, weeklyDemands } from "./weekly-planner";
 
@@ -7,6 +8,7 @@ type Helpers = {
   audit: (kind: string, entityType: string, entityId: string, summary: string, before?: unknown, after?: unknown) => void;
 };
 export function applyWeeklyAction(s: State, actor: Actor, a: Action, now: string, { fail, audit }: Helpers) {
+  if (a.type.startsWith("weekly.meeting.")) return applyMeeting(s,actor,a,now,{fail,audit});
   const admin = actor.role === "admin";
   const needAdmin = () => { if (!admin) fail("仅服务器管理员可以执行此操作", 403); };
   const str = (v: unknown, label: string, max = 1000, required = true) => {
@@ -212,12 +214,15 @@ export function applyWeeklyAction(s: State, actor: Actor, a: Action, now: string
 }
 
 /** Table drafts are shared by admins and approved contacts; public viewers only see published plans. */
-function visibleWorkspace(p: WeeklyPlan, hidden: Set<string>, contact: boolean) {
+function visibleWorkspace(p: WeeklyPlan, hidden: Set<string>, contact: boolean, group: string) {
   const w = structuredClone(p.v2!);
   const safe = (sec: typeof w.sections.day) => {
     const redact = (value: Pick<typeof sec, "rows" | "allocations" | "demands">) => {
       const privateIds = new Set(value.allocations.filter(a => a.resourceIds.some(id => hidden.has(id))).map(a => a.demandId));
-      value.demands = value.demands.filter(d => !privateIds.has(d.id)).map(d => ({ ...d, applicantName: contact ? d.applicantName : "" }));
+      value.demands = value.demands.filter(d => !privateIds.has(d.id)).map(d => {
+        if (!contact || d.groupId !== group) delete d.operator;
+        return { ...d, applicantName: contact ? d.applicantName : "" };
+      });
       value.allocations = value.allocations.filter(a => !privateIds.has(a.demandId));
       value.rows = value.rows.filter(r => !hidden.has(r.resourceId));
     };
@@ -250,7 +255,7 @@ export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyP
   return {
     weeklyDemands: visible.map(d => own(d.id) ? d : { ...d, applicantId: "", reason: "", timeNote: "", shareNote: "", shareWithDemandIds: [], lines: d.lines.map(l => ({ ...l, preferredResourceIds: [] })) }),
     weeklyPlans: plans.map(p => ({ ...p,
-      ...(p.v2 ? { v2: visibleWorkspace(p, hidden, contact) } : {}),
+      ...(p.v2 ? { v2: visibleWorkspace(p, hidden, contact, actor.groupId) } : {}),
       resourceIds: p.resourceIds?.filter(id => !hidden.has(id)),
       clearedResourceIds: p.clearedResourceIds?.filter(id => !hidden.has(id)),
       aiNote: "",

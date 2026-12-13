@@ -35,6 +35,7 @@ export function applyWorkspaceAction(s: State, actor: Actor, a: Action, now: str
   const p = s.weeklyPlans.find(p => p.id === a.planId);
   if (!p?.v2) fail("双流程周计划不存在", 404);
   const plan = p!, w = plan.v2!;
+  if (w.meeting) fail("请在每周需求与排期中调整，已发布任务请在时间线上修改",409);
   if (plan.endAt! <= now) fail("该周已经结束");
   const before = structuredClone(plan);
   const part = a.section as WeeklySectionName;

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import "./weekly-meeting.test";
 import assert from "node:assert/strict";
 import { approvalConflicts, emptyState, mutate, serializePublic } from "../lib/domain";
 import { makeWeeklySlots, demandAssigned, sectionGroups, sectionIssues, workspaceCapacity } from "../lib/weekly-workspace";
