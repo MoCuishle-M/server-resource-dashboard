@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CalendarDays, Plus, SlidersHorizontal, Star, GripVertical, Check } from "lucide-react";
 import type { PublicState, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 import { calendarRange, shiftDate } from "@/lib/schedule";
@@ -14,7 +14,18 @@ import {
   rackOf,
   shiftSlots,
 } from "@/lib/weekly-meeting";
-import { DemandForm, Dialog, Setup, Slots, groupName, slotClock, slotDays, slotLabel, type Run } from "./meeting-forms";
+import {
+  DemandForm,
+  Dialog,
+  Setup,
+  Slots,
+  groupName,
+  reservedSummary,
+  slotClock,
+  slotDays,
+  slotLabel,
+  type Run,
+} from "./meeting-forms";
 import { Planner } from "./weekly-workspace";
 import WeeklyAllocation from "./weekly-allocation";
 import "./weekly-meeting.css";
@@ -34,15 +45,15 @@ const resourceNames = (s: PublicState, ids: string[]) =>
 function slotRow(t: WeeklySlot, split: boolean) {
   switch (chinaStamp(t.startAt).slice(11)) {
     case "00:00":
-      return split ? "2" : "2 / 4";
+      return "6";
     case "09:00":
-      return chinaStamp(t.endAt).endsWith("14:00") ? "3 / 5" : "3";
+      return chinaStamp(t.endAt).endsWith("14:00") ? "2 / 4" : "2";
     case "12:00":
-      return "4";
+      return split ? "3" : "2 / 4";
     case "14:00":
-      return "5";
+      return "4";
     default:
-      return split ? "6" : "5 / 7";
+      return split ? "5" : "4 / 6";
   }
 }
 
@@ -206,6 +217,22 @@ function Progress({ stage, ended }: { stage: ReturnType<typeof meetingStage>; en
     </div>
   );
 }
+
+function TaskDescription({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = text.length > 80 || text.includes("\n");
+  return (
+    <div className="wm-description">
+      <div className={long && !expanded ? "wm-excerpt" : ""}>{text}</div>
+      {long && (
+        <button type="button" className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "收起" : "展开全文"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }: PlanProps & { configure: () => void }) {
   const [part, setPart] = useState<WeeklySectionName>("day"),
     [edit, updateEdit] = useState<Edit>(),
@@ -218,6 +245,8 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
+  const [inspection, inspect] = useState<{ slotId: string; taskId?: string }>();
+  const dragSource = useRef("");
   const w = p.v2!,
     multi = part === "multi",
     sec = w.sections[part],
@@ -269,7 +298,6 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     if (duration(w.slots, slots) !== duration(w.slots, d.slotIds)) setEdit({ kind: "move", d, slots });
     else void adjust(d, { slotIds: slots });
   }
-  const rackLabel = w.meeting!.reservedRacks.length ? "常占柜 " + w.meeting!.reservedRacks.join("、") : "未设常占柜";
   const names = (id: string) => groupName(s, id);
   const publishedGroups = (d: WorkspaceDemand) =>
     [...new Set(result.live.get(d.id)?.map((b) => names(b.groupId)))].join("、");
@@ -298,6 +326,36 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
       ? [...new Set(publishedDay.filter((b) => b.groupId === g.groupId).map((b) => b.resourceId))]
       : [...g.reserved, ...g.assigned];
   const isProtected = (id: string) => s.resources.some((r) => r.id === id && w.meeting!.reservedRacks.includes(rackOf(r)));
+  const reservedCount = (p.resourceIds ?? []).filter(isProtected).length;
+  const rackLabel = reservedSummary(w.meeting!.reservedRacks, reservedCount);
+  const board = multi
+    ? result.slots.map((row) => {
+        const published = sec.demands.filter(
+          (d) =>
+            d.publishedAt && result.live.get(d.id)?.some((b) => b.startAt < row.slot.endAt && b.endAt > row.slot.startAt),
+        );
+        return { ...row, tasks: [...published, ...row.pending] };
+      })
+    : [];
+  const inspected = board.find((row) => row.slot.id === inspection?.slotId);
+  // Keep the list in submission order while priority changes re-sort the board.
+  const comparison = inspected
+    ? sec.demands
+        .filter((d) => inspected.tasks.includes(d))
+        .sort((a, b) => Number(b.id === inspection?.taskId) - Number(a.id === inspection?.taskId))
+    : [];
+  const priority = (d: WorkspaceDemand) => (
+    <button
+      className="wm-star"
+      aria-pressed={!!d.high}
+      aria-label={"高优 " + d.title}
+      title={negotiate && !d.publishedAt ? (d.high ? "取消高优" : "设为高优") : d.high ? "高优" : "普通"}
+      disabled={!!d.publishedAt || !negotiate || busy}
+      onClick={() => adjust(d, { high: !d.high })}
+    >
+      <Star size={17} fill={d.high ? "currentColor" : "none"} />
+    </button>
+  );
   return (
     <>
       <section className="panel wm-main">
@@ -312,6 +370,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   if (!dirty || window.confirm("放弃未保存的协商台数？")) {
                     setQuantities({});
                     updateEdit(undefined);
+                    inspect(undefined);
                     setPart(x);
                     setError("");
                   }
@@ -415,36 +474,15 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
             </div>
             <div className="wm-scroll">
               <div className="wm-board">
-                {slotDays(result.slots, (x) => x.slot).map(({ date, weekday, label, items }) => {
+                {slotDays(board, (x) => x.slot).map(({ date, weekday, label, items }) => {
                   const split = items.some((x) => x.slot.id.endsWith("上午"));
                   return (
                     <div className="wm-day" key={date}>
                       <header>
                         {weekday} <small>{label}</small>
                       </header>
-                      {date === p.weekStart && (
-                        <div
-                          className="wm-edge"
-                          style={{ gridRow: items.some((x) => x.slot.id.endsWith("午间")) ? "2 / 4" : "2 / 5" }}
-                        >
-                          {chinaStamp(w.startAt).slice(11)} 开始
-                        </div>
-                      )}
-                      {date === chinaStamp(p.endAt!).slice(0, 10) && (
-                        <div
-                          className="wm-edge"
-                          style={{ gridRow: items.some((x) => x.slot.id.endsWith("午间")) ? "5 / 7" : "4 / 7" }}
-                        >
-                          {chinaStamp(p.endAt!).slice(11)} 结束
-                        </div>
-                      )}
-                      {items.map(({ slot, capacity, requested, pending }) => {
+                      {items.map(({ slot, capacity, requested, tasks }) => {
                         const gridRow = slotRow(slot, split);
-                        const published = sec.demands.filter(
-                          (d) =>
-                            d.publishedAt &&
-                            result.live.get(d.id)?.some((b) => b.startAt < slot.endAt && b.endAt > slot.startAt),
-                        );
                         const over = requested > capacity,
                           past = slot.startAt < s.now;
                         return (
@@ -467,7 +505,9 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                               if (d?.slotIds.includes(from)) move(d, from, slot.id);
                             }}
                           >
-                            <div className="wm-clock">{slotClock(slot)}</div>
+                            <div className="wm-clock" title={slotLabel(slot)}>
+                              {slotClock(slot)}
+                            </div>
                             <div className="wm-capacity">
                               <b>
                                 {requested} / {capacity}
@@ -477,45 +517,66 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                             <div className="wm-meter">
                               <i style={{ width: Math.min(100, (requested * 100) / Math.max(1, capacity)) + "%" }} />
                             </div>
-                            {[...published, ...pending].map((d) => {
-                              const active = negotiate && !d.publishedAt;
-                              const label = d.publishedAt ? publishedGroups(d) : names(d.groupId);
-                              return (
-                                <button
-                                  key={d.id}
-                                  className={
-                                    "wm-chip" +
-                                    (d.publishedAt
-                                      ? " done"
-                                      : d.high
-                                        ? " high"
-                                        : result.assignments.has(d.id)
-                                          ? ""
-                                          : " wait") +
-                                    (filter && filter !== d.groupId ? " dim" : "")
-                                  }
-                                  draggable={active}
-                                  aria-label={label + " " + d.title + " " + slotLabel(slot)}
-                                  title={label + " · " + d.title + " · " + slotLabel(slot)}
-                                  onDragStart={(e) => {
-                                    e.dataTransfer.setData("application/x-weekly-task", d.id + "/" + slot.id);
-                                    e.dataTransfer.effectAllowed = "move";
-                                  }}
-                                  onClick={() => (active ? pickSlot(d) : setFilter(filter === d.groupId ? "" : d.groupId))}
-                                >
-                                  {d.publishedAt ? (
-                                    <Check size={12} />
-                                  ) : d.high ? (
-                                    <Star size={12} fill="currentColor" />
-                                  ) : active ? (
-                                    <GripVertical size={12} />
-                                  ) : null}
-                                  <span>{label}</span>
-                                  <b>{d.publishedAt ? publishedCount(d.id, slot) : (d.negotiated ?? d.desired)}</b>
-                                </button>
-                              );
-                            })}
-                            {!past && canEdit && !pending.length && !published.length && (
+                            <div className="wm-chips">
+                              {tasks.map((d) => {
+                                const active = negotiate && !d.publishedAt;
+                                const label = d.publishedAt ? publishedGroups(d) : names(d.groupId);
+                                return (
+                                  <button
+                                    key={d.id}
+                                    className={
+                                      "wm-chip" +
+                                      (d.publishedAt
+                                        ? " done"
+                                        : d.high
+                                          ? " high"
+                                          : result.assignments.has(d.id)
+                                            ? ""
+                                            : " wait") +
+                                      (filter && filter !== d.groupId ? " dim" : "")
+                                    }
+                                    draggable={active}
+                                    aria-label={label + " " + d.title + " " + slotLabel(slot)}
+                                    aria-haspopup="dialog"
+                                    onPointerDown={() => {
+                                      // The board may scroll between pressing a card and the browser starting a drag.
+                                      dragSource.current = active ? d.id + "/" + slot.id : "";
+                                    }}
+                                    onPointerUp={() => {
+                                      dragSource.current = "";
+                                    }}
+                                    onDragStart={(e) => {
+                                      e.dataTransfer.setData(
+                                        "application/x-weekly-task",
+                                        dragSource.current || d.id + "/" + slot.id,
+                                      );
+                                      dragSource.current = "";
+                                      e.dataTransfer.effectAllowed = "move";
+                                    }}
+                                    onClick={() => inspect({ slotId: slot.id, taskId: d.id })}
+                                  >
+                                    <span className="wm-chip-line">
+                                      {d.publishedAt ? (
+                                        <Check size={12} />
+                                      ) : d.high ? (
+                                        <Star size={12} fill="currentColor" />
+                                      ) : active ? (
+                                        <GripVertical size={12} />
+                                      ) : null}
+                                      <span>{label}</span>
+                                      <b>{d.publishedAt ? publishedCount(d.id, slot) : (d.negotiated ?? d.desired)}</b>
+                                    </span>
+                                    <span className="wm-chip-title">{d.title}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {tasks.length > 3 && (
+                              <button className="wm-all" aria-haspopup="dialog" onClick={() => inspect({ slotId: slot.id })}>
+                                查看全部 {tasks.length} 项
+                              </button>
+                            )}
+                            {!past && canEdit && !tasks.length && (
                               <button
                                 className="wm-plus"
                                 disabled={busy}
@@ -593,7 +654,9 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
               )}
               {!sec.published && (
                 <>
-                  <span>保障 {day.protectedPool.length} 台</span>
+                  {!day.noGuarantee && day.protectedPool.length < reservedCount && (
+                    <span className="wm-error">全时可用 {day.protectedPool.length} 台</span>
+                  )}
                   <span>
                     其他柜 {day.groups.reduce((n, g) => n + g.count, 0)} / {day.flex.length} 台
                   </span>
@@ -712,17 +775,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                     const locked = !!d.publishedAt || !canEdit;
                     return (
                       <tr key={d.id}>
-                        <td>
-                          <button
-                            className="wm-star"
-                            aria-pressed={!!d.high}
-                            aria-label={"高优 " + d.title}
-                            disabled={locked || !negotiate || busy}
-                            onClick={() => adjust(d, { high: !d.high })}
-                          >
-                            <Star size={17} fill={d.high ? "currentColor" : "none"} />
-                          </button>
-                        </td>
+                        <td>{priority(d)}</td>
                         <td className="wm-wrap">
                           <strong>{publishedGroups(d) || names(d.groupId)}</strong>{" "}
                           {d.taskTags?.map((t) => (
@@ -730,7 +783,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                               {t}
                             </span>
                           ))}
-                          <small>{d.title}</small>
+                          <TaskDescription text={d.title} />
                         </td>
                         <td>{d.operator?.name || "—"}</td>
                         <td>
@@ -811,6 +864,67 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           </div>
         </section>
       )}
+      {inspection && inspected && (
+        <Dialog
+          title={slotLabel(inspected.slot) + " · " + inspected.tasks.length + " 项任务"}
+          close={() => inspect(undefined)}
+        >
+          <div className="wm-line wm-slot-summary">
+            <strong>需求 {inspected.requested} 台</strong>
+            <span>容量 {inspected.capacity} 台</span>
+            {inspected.requested > inspected.capacity && (
+              <b className="wm-error">超 {inspected.requested - inspected.capacity} 台</b>
+            )}
+          </div>
+          <div className="wm-compare">
+            {comparison.map((d) => {
+              const count = d.publishedAt ? publishedCount(d.id, inspected.slot) : result.assignments.get(d.id)?.length;
+              const times = w.slots.filter((t) => d.slotIds.includes(t.id));
+              return (
+                <article key={d.id} className={d.id === inspection.taskId ? "wm-current" : ""}>
+                  <div className="wm-line">
+                    {priority(d)}
+                    <strong>{publishedGroups(d) || names(d.groupId)}</strong>
+                    {d.taskTags?.map((tag) => (
+                      <span key={tag} className="wm-tag">
+                        {tag}
+                      </span>
+                    ))}
+                    {d.operator?.name && <span>{d.operator.name}</span>}
+                    <span className="wm-push">申请 {d.desired} 台</span>
+                    {!d.publishedAt && d.negotiated != null && d.negotiated !== d.desired && (
+                      <span>协商 {d.negotiated} 台</span>
+                    )}
+                    {count ? (
+                      <b className="wm-positive">
+                        {d.publishedAt ? "已发布" : "拟分配"} {count} 台
+                      </b>
+                    ) : (
+                      <b className="wm-error">{times[0]?.startAt < s.now ? "时段已开始" : "待协调"}</b>
+                    )}
+                    {negotiate && !d.publishedAt && (
+                      <button
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() => {
+                          inspect(undefined);
+                          pickSlot(d);
+                        }}
+                      >
+                        调整
+                      </button>
+                    )}
+                  </div>
+                  <TaskDescription text={d.title} />
+                  <small>
+                    {times.map(slotLabel).join("、")} · {duration(w.slots, d.slotIds)} 小时
+                  </small>
+                </article>
+              );
+            })}
+          </div>
+        </Dialog>
+      )}
       {canEdit && edit?.kind === "edit" && (
         <DemandForm
           s={s}
@@ -826,17 +940,23 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         />
       )}
       {negotiate && edit?.kind === "move" && (
-        <Dialog title={"调整 · " + edit.d.title} close={close}>
+        <Dialog title={"调整 · " + names(edit.d.groupId)} close={close}>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               const form = new FormData(e.currentTarget);
-              if (await adjust(edit.d, { quantity: Number(form.get("count")), slotIds: edit.slots, high: form.has("high") }))
+              if (
+                await adjust(edit.d, {
+                  quantity: Number(form.get("count")),
+                  slotIds: edit.slots,
+                  high: form.has("high"),
+                })
+              )
                 close();
             }}
           >
             <div className="wm-line">
-              {names(edit.d.groupId)} · 申请 {edit.d.desired} 台{" "}
+              申请 {edit.d.desired} 台{" "}
               <label>
                 协商台数{" "}
                 <input
@@ -852,6 +972,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                 <input type="checkbox" name="high" defaultChecked={!!edit.d.high} /> 高优
               </label>
             </div>
+            <TaskDescription text={edit.d.title} />
             <Slots now={s.now} slots={w.slots} ids={edit.slots} onChange={(slots) => setEdit({ ...edit, slots })} />
             <footer className="modal-footer">
               <span>原时长 {duration(w.slots, edit.d.slotIds)} 小时</span>

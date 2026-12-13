@@ -2,29 +2,41 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
+import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
 import { consecutive, duration, meetingGroups, meetingBounds, machineLabel, rackOf } from "@/lib/weekly-meeting";
 import type { Action, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 
 export type Run = (a: Action, msg?: string) => Promise<boolean>;
 export const groupName = (s: PublicState, id: string) => s.groups.find((g) => g.id === id)?.name ?? id;
+export const reservedSummary = (racks: string[], count: number) =>
+  racks.length ? "常占机器：" + racks.map((rack) => rack + "柜").join("、") + "，共" + count + "台" : "未设常占柜";
 const dateOf = (t: WeeklySlot) => chinaStamp(t.startAt).slice(0, 10);
 const dayLabel = (date: string) => "周" + "日一二三四五六"[new Date(date).getUTCDay()];
+const overnight = (t: WeeklySlot) => chinaStamp(t.startAt).endsWith(" 00:00");
 export function slotDays<T>(items: T[], getSlot: (item: T) => WeeklySlot) {
   const days = new Map<string, T[]>();
   for (const item of items) {
-    const date = dateOf(getSlot(item));
+    // Keep overnight choices beside the preceding evening. The slot itself retains its actual date.
+    const t = getSlot(item);
+    const date = overnight(t) ? shiftDate(dateOf(t), -1) : dateOf(t);
     if (!days.has(date)) days.set(date, []);
     days.get(date)!.push(item);
   }
-  return [...days].map(([date, items]) => ({ date, weekday: dayLabel(date), label: date.slice(5).replace("-", "/"), items }));
+  return [...days].map(([date, items]) => ({
+    date,
+    weekday: dayLabel(date),
+    label: date.slice(5).replace("-", "/"),
+    items,
+  }));
 }
-export const slotClock = (t: WeeklySlot) =>
+const clockRange = (t: WeeklySlot) =>
   chinaStamp(t.startAt).slice(11) +
   "–" +
   (chinaStamp(t.endAt).slice(11) === "00:00" ? "24:00" : chinaStamp(t.endAt).slice(11));
-export const slotLabel = (t: WeeklySlot) =>
-  dayLabel(dateOf(t)) + " " + dateOf(t).slice(5).replace("-", "/") + " " + slotClock(t);
+export const slotClock = (t: WeeklySlot) => (overnight(t) ? "次日 " : "") + clockRange(t);
+const slotDate = (t: WeeklySlot) => dayLabel(dateOf(t)) + " " + dateOf(t).slice(5).replace("-", "/");
+export const slotLabel = (t: WeeklySlot) => slotDate(t) + " " + clockRange(t);
 export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const [node, setNode] = useState<HTMLDialogElement | null>(null),
     feedback = useContext(FeedbackContext);
@@ -137,7 +149,12 @@ export function Setup({
         </div>
         <div className="wm-line">
           <strong>白天常态分配</strong>
-          <span>常占柜 {resources.filter((r) => reserved.includes(rackOf(r)) && routineIds.includes(r.id)).length} 台</span>
+          <span>
+            {reservedSummary(
+              reserved,
+              resources.filter((r) => reserved.includes(rackOf(r)) && routineIds.includes(r.id)).length,
+            )}
+          </span>
           <span>白天合计 {routineIds.length} 台</span>
           <span>
             可排多机 {resources.filter((r) => routineIds.includes(r.id) && !reserved.includes(rackOf(r))).length} 台
@@ -248,7 +265,8 @@ export function Slots({
                 <button
                   type="button"
                   key={t.id}
-                  aria-label={slotLabel(t)}
+                  aria-label={overnight(t) ? slotClock(t) + "（" + slotDate(t) + "）" : slotLabel(t)}
+                  title={slotLabel(t)}
                   aria-pressed={ids.includes(t.id)}
                   disabled={t.startAt < now && !ids.includes(t.id)}
                   onClick={() => onChange(slots.filter((x) => flip(ids, t.id).includes(x.id)).map((x) => x.id))}
