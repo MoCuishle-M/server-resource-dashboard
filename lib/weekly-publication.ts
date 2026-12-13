@@ -170,12 +170,11 @@ export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string)
   const w = s.weeklyPlans.find((p) => p.id === q.weeklyPlanId)?.v2;
   if (!w?.meeting) return;
   if (q.weeklySection === "day") {
-    for (const row of w.sections.day.published?.rows ?? []) {
-      if (!q.resourceIds.includes(row.resourceId)) continue;
-      for (const a of row.assignments)
-        if (a.groupId === oldGroup) Object.assign(a, { groupId: q.groupId, purpose: q.purpose });
-      row.assignments = row.assignments.filter((a, i, all) => all.findIndex((x) => x.groupId === a.groupId) === i);
-    }
+    // A restored routine request can cover just one slot of the published week.
+    const changes = w.routineReassignments ??= [];
+    for (const resourceId of q.resourceIds)
+      changes.push({ resourceId, fromGroupId: oldGroup, groupId: q.groupId, purpose: q.purpose,
+        startAt: q.startAt, endAt: q.endAt });
     return;
   }
   const multi = w.sections.multi,
