@@ -4,8 +4,10 @@ import { blueA5, chinaStamp } from "./weekly-workspace";
 import {
   canStartMeeting,
   consecutive,
+  editRoutineShares,
   meetingBounds,
   meetingGroups,
+  meetingRoutine,
   meetingSlots,
   meetingStage,
   priorRoutine,
@@ -157,12 +159,18 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
         fail("请先处理退出组的需求");
       p.resourceIds = resourceIds;
       w.participantGroupIds = groups;
-      w.meeting = { reservedRacks };
+      w.meeting = { ...w.meeting, reservedRacks };
       summary = "调整资源范围";
       break;
     }
     case "weekly.meeting.save": {
       if (!Array.isArray(a.items) || !a.items.length || a.items.length > 100) fail("请填写 1 至 100 条需求");
+      const picking = a.manualResourceIds !== undefined || a.sharedResourceIds !== undefined || a.quantity !== undefined;
+      if (picking) {
+        negotiateOnly();
+        if (multi || a.items.length !== 1) fail("请逐组编辑白天常态分配");
+        if (a.editRevision !== s.revision) fail("排期已更新，请重新核对机器", 409);
+      }
       for (const raw of a.items) {
         if (!raw || typeof raw !== "object") fail("需求格式错误");
         const v = raw as Partial<WorkspaceDemand>;
@@ -184,7 +192,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           shareCount: 0,
           model: "",
           requirements: "",
-          applicantName: actor.displayName,
+          applicantName: picking && old ? old.applicantName : actor.displayName,
         };
         if (multi) {
           d.operator = { name: text(v.operator?.name, "使用人", 80) };
@@ -194,6 +202,31 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           d.requestedSlotIds = old && old.slotIds.join() === slotIds.join() ? old.requestedSlotIds : slotIds.slice();
         }
         if (old?.desired === desired) d.negotiated = old.negotiated;
+        if (picking) {
+          if (a.quantity !== undefined) d.negotiated = count(a.quantity);
+          const ids = list(a.manualResourceIds, "手选机器清单");
+          const shared = list(a.sharedResourceIds ?? [], "共用机器清单");
+          if (shared.some((id) => !ids.includes(id))) fail("只能共用本组选中的机器");
+          const other = sec.allocations.filter((x) => x.demandId !== d.id);
+          const { flex, owners } = meetingRoutine(s, p, now);
+          if (ids.length) {
+            if (ids.length !== (d.negotiated ?? desired)) fail("手选机器数量须与拟定台数一致");
+            if (ids.some((id) => !flex.some((r) => r.id === id))) fail("请选择其他柜中可分配的机器", 409);
+            for (const id of ids) {
+              const peers = (owners.get(id) ?? []).filter((x) => x !== groupId);
+              if (peers.length > 1) fail("该机器已有两个组共用", 409);
+              if (shared.includes(id) && !peers.length) fail("共用机器原分配已变化，请重新选机", 409);
+            }
+            if (other.some((x) => x.locked && x.resourceIds.some((id) => ids.includes(id) && !shared.includes(id))))
+              fail("机器已由其他组手选，请重新选择", 409);
+            other.push({ demandId: d.id, slotId: "day", resourceIds: ids.slice(), locked: true });
+          }
+          if (ids.length || sec.allocations.some((x) => x.demandId === d.id) || d.negotiated === 0)
+            w.meeting!.dayShares = editRoutineShares(p, owners, groupId, shared);
+          sec.allocations = other;
+        } else if (!multi && sec.allocations.some((x) => x.locked && x.demandId === d.id && x.resourceIds.length !== (d.negotiated ?? desired))) {
+          fail("请在编辑中同步调整手选机器");
+        }
         if (old) sec.demands[sec.demands.indexOf(old)] = d;
         else sec.demands.push(d);
       }
@@ -203,6 +236,8 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     case "weekly.meeting.remove": {
       const d = editable(a.id);
       sec.demands = sec.demands.filter((x) => x !== d);
+      sec.allocations = sec.allocations.filter((x) => x.demandId !== d.id);
+      if (!multi) w.meeting!.dayShares = w.meeting!.dayShares?.filter((x) => !x.groupIds.includes(d.groupId));
       summary = "撤回需求";
       break;
     }
@@ -241,6 +276,10 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
         if (item.quantity !== undefined) {
           const n = count(item.quantity);
           if (multi && n > d.desired) fail("不能超过申请台数");
+          if (!multi && sec.allocations.some((x) => x.locked && x.demandId === d.id && x.resourceIds.length !== n))
+            fail("请在编辑中同步调整手选机器");
+          if (!multi && (w.meeting!.dayShares ?? []).filter((x) => x.groupIds.includes(d.groupId)).length > n)
+            fail("请在编辑中同步调整共用机器");
           d.negotiated = n;
         }
         if (multi && item.slotIds !== undefined) {

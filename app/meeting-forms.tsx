@@ -1,10 +1,10 @@
 "use client";
 import { useContext, useEffect, useState, type ReactNode } from "react";
-import { Plus, X } from "lucide-react";
+import { Check, LockKeyhole, Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
-import { consecutive, duration, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, rackOf } from "@/lib/weekly-meeting";
+import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, rackOf } from "@/lib/weekly-meeting";
 import type { Action, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 
 export type Run = (a: Action, msg?: string) => Promise<boolean>;
@@ -309,6 +309,111 @@ export function Slots({
   );
 }
 
+type Routine = ReturnType<typeof meetingRoutine>;
+function RoutinePicker({ s, routine, preview, groupId, select }: {
+  s: PublicState;
+  routine: Routine;
+  preview: Routine;
+  groupId: string;
+  select: (ids?: string[], shared?: string[]) => void;
+}) {
+  const [sharing, setSharing] = useState(false);
+  const current = preview.groups.find((g) => g.groupId === groupId)!;
+  const selected = current.assigned;
+  const peers = (id: string) => (routine.owners.get(id) ?? []).filter((g) => g !== groupId);
+  const shared = selected.filter((id) => (preview.owners.get(id)?.length ?? 0) > 1);
+  const locked = (id: string) => !selected.includes(id) && (peers(id).length > 1 ||
+    (!sharing && routine.groups.some((g) => g.groupId !== groupId && g.manual?.includes(id))));
+  function choose(ids: string[]) {
+    select(ids, ids.filter((id) => shared.includes(id) || (sharing && !selected.includes(id) && peers(id).length === 1)));
+  }
+  const changed = preview.groups.filter((g, i) => {
+    const before = routine.groups[i].assigned;
+    return g.groupId !== groupId && (g.assigned.length !== before.length || g.assigned.some((id) => !before.includes(id)));
+  });
+  const racks = [...new Set(routine.flex.map(rackOf))];
+  return (
+    <div className="wm-picker">
+      <div className="wm-line">
+        <strong>其他柜选机</strong>
+        <span className="wm-tags">
+          <button type="button" aria-pressed={!current.manual} onClick={() => { setSharing(false); select(); }}>自动分配</button>
+          <button type="button" aria-pressed={!!current.manual && !sharing} onClick={() => { setSharing(false); select(selected, shared); }}>手动选机</button>
+          <button type="button" aria-pressed={sharing} onClick={() => { setSharing(true); select(selected, shared); }}>共用选机</button>
+        </span>
+        <span aria-live="polite" className={current.invalidManual ? "wm-error" : undefined}>
+          已选 {selected.length} / {current.count} 台
+        </span>
+        <button className="text-button" type="button" disabled={!selected.length} onClick={() => select([])}>清空</button>
+      </div>
+      {racks.map((rack) => {
+        const machines = routine.flex.filter((r) => rackOf(r) === rack);
+        const ids = machines.map((r) => r.id).filter((id) => !locked(id));
+        const all = ids.every((id) => selected.includes(id));
+        return (
+          <div className="wm-pick-rack" key={rack}>
+            <div>
+              <strong>{rack}柜</strong>
+              <button
+                type="button"
+                className="text-button"
+                disabled={!ids.length}
+                aria-label={rack + (all ? "柜取消全选" : "柜全选")}
+                onClick={() => choose(all
+                  ? selected.filter((id) => !ids.includes(id))
+                  : ids.length === current.count ? ids : [...new Set([...selected, ...ids])])}
+              >
+                {all && ids.length ? "取消" : "全选"}
+              </button>
+            </div>
+            <div className="wm-pick-grid">
+              {machines.map((r) => {
+                const active = selected.includes(r.id);
+                const joint = shared.includes(r.id);
+                const label = machineLabel(r);
+                const name = joint ? "共用 · " + peers(r.id).map((id) => groupName(s, id)).join("、")
+                  : routine.owners.get(r.id)?.map((id) => groupName(s, id)).join(" / ") || "未分配";
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={joint ? "wm-joint" : undefined}
+                    disabled={locked(r.id)}
+                    aria-pressed={active}
+                    title={label + " · " + name + (peers(r.id).length > 1 ? " 已共用" : locked(r.id) ? " 已手选，可切换到共用选机" : "")}
+                    onClick={() => choose(flip(selected, r.id))}
+                  >
+                    <span>{label}</span>
+                    <small>
+                      {locked(r.id) ? <LockKeyhole size={12} /> : active && <Check size={12} />}
+                      <span>{name}</span>
+                    </small>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      {!!shared.length && (
+        <small className="wm-positive">{shared.map((id) => {
+          const peer = preview.owners.get(id)!.find((x) => x !== groupId)!;
+          return machineLabel(routine.flex.find((r) => r.id === id)!) + " 与" + groupName(s, peer) + "共用";
+        }).join("、")}</small>
+      )}
+      {current.manual && selected.length < current.manual.length ? (
+        <small className="wm-error">部分机器已不可用，请重新选机或切回自动分配</small>
+      ) : current.invalidManual ? (
+        <small className="wm-error">
+          {selected.length > current.count ? "请取消 " + (selected.length - current.count) : "请再选 " + (current.count - selected.length)} 台，或修改拟定台数
+        </small>
+      ) : !!changed.length && (
+        <small>将重新分配　{changed.map((g) => groupName(s, g.groupId)).join("、")}</small>
+      )}
+    </div>
+  );
+}
+
 type Entry = {
   id?: string;
   groupId: string;
@@ -323,6 +428,7 @@ export function DemandForm({
   p,
   multi,
   d,
+  routine,
   slot,
   close,
   busy,
@@ -332,32 +438,47 @@ export function DemandForm({
   p: WeeklyPlan;
   multi: boolean;
   d?: WorkspaceDemand;
+  routine?: Routine;
   slot?: string;
   close: () => void;
   busy: boolean;
-  save: (items: Entry[]) => Promise<void>;
+  save: (items: Entry[], selection?: { manualResourceIds: string[]; sharedResourceIds: string[]; quantity: number }) => Promise<void>;
 }) {
   const w = p.v2!,
     admin = s.actor.role === "admin";
   const groups = w.participantGroupIds.filter(
     (id) => (admin || id === s.actor.groupId) && (multi || d || !w.sections.day.demands.some((x) => x.groupId === id)),
   );
+  const group = routine?.groups.find((g) => g.groupId === (d?.groupId ?? slot));
   const blank = (): Entry => ({
     groupId: !multi && slot ? slot : groups[0],
-    title: "",
-    desired: 1,
+    title: group?.inherited ? "沿用上周常态分配" : "",
+    desired: group?.inherited || 1,
     slotIds: multi && slot ? [slot] : [],
     taskTags: [],
     operator: { name: "" },
   });
   const [rows, setRows] = useState<Entry[]>([d ? { ...blank(), ...d } : blank()]);
+  const [manual, setManual] = useState(group?.manual);
+  const [sharedIds, setSharedIds] = useState(group?.paired ?? []);
+  const [quantity, setQuantity] = useState(String(d ? group?.count ?? 0 : blank().desired));
+  const preview = group && routine && meetingRoutine(s, p, s.now, { [group.groupId]: Number(quantity) }, {
+    groupId: group.groupId,
+    ids: manual,
+    shares: manual || group.manual || Number(quantity) === 0
+      ? editRoutineShares(p, routine.owners, group.groupId, manual ? sharedIds : []) : undefined,
+  });
+  const invalid = preview?.groups.some((g) => g.groupId === group?.groupId && g.invalidManual);
   const edit = (i: number, patch: Partial<Entry>) => setRows(rows.map((x, n) => (n === i ? { ...x, ...patch } : x)));
   return (
     <Dialog title={(d ? "编辑" : "填写") + (multi ? "多机任务" : "常态需求")} close={close}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void save(rows.map((r) => ({ ...r, desired: Number(r.desired) })));
+          if (!invalid) void save(
+            rows.map((r) => ({ ...r, desired: Number(r.desired) })),
+            group ? { manualResourceIds: manual ?? [], sharedResourceIds: manual ? sharedIds : [], quantity: Number(quantity) } : undefined,
+          );
         }}
       >
         {rows.map((r, i) => (
@@ -368,7 +489,7 @@ export function DemandForm({
                 <select
                   aria-label="使用组"
                   value={r.groupId}
-                  disabled={!!d || !admin}
+                  disabled={!!d || !!group || !admin}
                   onChange={(e) => edit(i, { groupId: e.target.value })}
                 >
                   {groups.map((g) => (
@@ -386,9 +507,18 @@ export function DemandForm({
                   min={multi ? 1 : 0}
                   max={200}
                   value={r.desired}
-                  onChange={(e) => edit(i, { desired: e.target.value })}
+                  onChange={(e) => {
+                    if (group && !manual && Number(quantity) === Number(r.desired)) setQuantity(e.target.value);
+                    edit(i, { desired: e.target.value });
+                  }}
                 />
               </label>
+              {group && (
+                <label className="field">
+                  <span>拟定台数</span>
+                  <input type="number" min={0} max={200} required value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+                </label>
+              )}
               {multi && (
                 <label className="field">
                   <span>使用人</span>
@@ -421,6 +551,10 @@ export function DemandForm({
                 onChange={(e) => edit(i, { title: e.target.value })}
               />
             </label>
+            {routine && preview && group && (
+              <RoutinePicker s={s} routine={routine} preview={preview} groupId={group.groupId}
+                select={(ids, shared = []) => { setManual(ids); setSharedIds(shared); }} />
+            )}
             {multi && (
               <>
                 <div className="wm-line">
@@ -453,7 +587,7 @@ export function DemandForm({
               再加一项
             </button>
           )}
-          <button className="button primary" disabled={busy || rows.some((r) => multi && !consecutive(w.slots, r.slotIds))}>
+          <button className="button primary" disabled={busy || invalid || rows.some((r) => multi && !consecutive(w.slots, r.slotIds))}>
             保存需求
           </button>
         </footer>

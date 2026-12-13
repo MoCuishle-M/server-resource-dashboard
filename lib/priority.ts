@@ -33,7 +33,7 @@ export function displayBookings(bookings: Booking[]) {
 
 /** Each half-open interval independently selects the highest priority; equal ranks share. */
 export function bookingAvailability(booking: Booking, bookings: Booking[], shared = true, timeBlocks: ResourceTimeBlock[] = []): AvailabilitySegment[] {
-  const peers = shared ? bookings.filter(b => b.id !== booking.id && b.resourceId === booking.resourceId
+  const peers = shared || booking.sharedRoutine ? bookings.filter(b => b.id !== booking.id && b.resourceId === booking.resourceId
     && (b.status === "scheduled" || b.status === "released") && intersects(b, booking)) : [];
   const start = Date.parse(booking.startAt), end = Date.parse(booking.endAt);
   const blocks = overlappingTimeBlocks({ timeBlocks }, booking);
@@ -51,9 +51,9 @@ export function bookingAvailability(booking: Booking, bookings: Booking[], share
 
 export function requestPriorityPreview(resource: Resource, bookings: Booking[], range: Range, priority: Priority) {
   if (!Number.isFinite(Date.parse(range.startAt)) || !Number.isFinite(Date.parse(range.endAt)) || range.endAt <= range.startAt) return null;
-  const shared = resource.sharingMode === "shared";
   const booking = { ...range, id: "preview", resourceId: resource.id, priority } as Booking;
   const existing = bookings.filter(b => b.resourceId === resource.id && b.status === "scheduled" && intersects(b, range));
+  const shared = resource.sharingMode === "shared" && !existing.some(b => b.sharedRoutine);
   const segments = bookingAvailability(booking, existing, shared, resource.timeBlocks);
   const timeBlocks = overlappingTimeBlocks(resource, range);
   const affected = existing.filter(b => priorityRank[b.priority] < priorityRank[priority] &&

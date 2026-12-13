@@ -93,6 +93,8 @@ export type Booking = {
   priority: Priority;
   // Projected for visible bookings whose full source request may be private.
   dedicated?: true;
+  // Only the co-assigned day bookings share. The inventory mode stays unchanged.
+  sharedRoutine?: true;
   status: "scheduled" | "cancelled" | "preempted" | "released";
   parentId: string;
   createdAt: string;
@@ -271,8 +273,9 @@ export type WorkspaceSection = {
   status: WeeklyPlan["status"]; demands: WorkspaceDemand[]; allocations: WorkspaceAllocation[];
   rows: WeeklyServerRow[]; confirmations: WeeklyPlan["confirmations"]; published?: WorkspaceSnapshot;
 };
+export type RoutineShare = { resourceId: string; groupIds: [string, string] };
 export type WeeklyWorkspace = {
-  meeting?: { reservedRacks: string[] };
+  meeting?: { reservedRacks: string[]; dayShares?: RoutineShare[] };
   routineReassignments?: (Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt"> & { fromGroupId: string })[];
   modelTags?: WorkspaceModelTag[];
   setup?: { completedAt: string; by: string };

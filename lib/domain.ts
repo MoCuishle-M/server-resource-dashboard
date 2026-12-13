@@ -72,7 +72,7 @@ export function activeBookings(s: State, now: string) {
   return s.bookings.filter(
     (b) => b.status === "scheduled" && b.startAt <= now && b.endAt > now &&
       !currentTimeBlock(s.resources.find(r => r.id === b.resourceId), now) &&
-      (resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) !== "shared" ||
+      ((!b.sharedRoutine && resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) !== "shared") ||
         !s.bookings.some(other => other.resourceId === b.resourceId && other.status === "scheduled"
           && other.startAt <= now && other.endAt > now && priorityRank[other.priority] > priorityRank[b.priority])),
   );
@@ -87,7 +87,7 @@ export function approvalConflicts(s: State, request: UsageRequest, notBefore?: s
   if (range.endAt <= range.startAt) return [];
   return s.bookings.filter(b => {
     if (b.status !== "scheduled" || !request.resourceIds.includes(b.resourceId) || !overlaps(b, range)) return false;
-    return resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) === "exclusive"
+    return b.sharedRoutine || resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) === "exclusive"
       || exclusiveWeeklyRequest(request) || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId))
       || (priorityRank[b.priority] < priorityRank[request.priority] && displacesBooking(b, s.bookings, range));
   });
@@ -253,7 +253,7 @@ export function mutate(
       validateTimeBlocks(resource, { startAt, endAt });
       if (s.bookings.some(b => b.resourceId === id && b.requestId !== r.id
         && b.status === "scheduled" && overlaps(b, { startAt, endAt })
-        && (resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
+        && (b.sharedRoutine || resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
           || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId)) || priorityRank[b.priority] !== priorityRank[r.priority])))
         fail(`${resource.name} 在延长时段已有预约，请调整结束时间或先协调资源`, 409);
     }
@@ -907,7 +907,7 @@ export function mutate(
             fail("只能抢占优先级低于当前任务的预约", 409);
           for (const b of conflicts) {
             const old = { ...b };
-            if (resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
+            if (!b.sharedRoutine && resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
               audit("高优任务抢占", "booking", b.id,
                 `${s.resources.find(x => x.id === b.resourceId)!.name}：低优排期保留，重叠时段暂不可用：${note}`,
                 old, { booking: b, blockedByRequestId: r.id, startAt: effectiveStart > b.startAt ? effectiveStart : b.startAt,

@@ -13,6 +13,7 @@ function add(
   entry: Pick<UsageRequest, "groupId" | "purpose" | "weeklyDemandId" | "priority" | "weeklySection">,
   resourceId: string,
   ranges: TimelineRange[],
+  sharedRoutine = false,
 ) {
   if (!ranges.length) return;
   const requestId = crypto.randomUUID();
@@ -41,6 +42,7 @@ function add(
       startAt,
       endAt,
       priority: entry.priority,
+      ...(sharedRoutine ? { sharedRoutine: true } : {}),
       status: "scheduled",
       parentId: "",
       createdAt: now,
@@ -52,7 +54,8 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
   const w = p.v2!,
     day = w.sections.day;
   if (day.published) fail("常态分配已生效，请到使用排期调整", 409);
-  const { groups, shortage, noGuarantee } = meetingRoutine(s, p, now);
+  const { groups, shortage, noGuarantee, invalidManual } = meetingRoutine(s, p, now);
+  if (invalidManual) fail("手选机器已不可用，请重新选机或恢复自动分配", 409);
   if (noGuarantee) fail("常占柜本周没有可全时使用的机器", 409);
   if (shortage) fail("协商数超出可分配台数，请先调整", 409);
   const rows: WeeklyServerRow[] = [];
@@ -73,10 +76,6 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
   if (!rows.length) fail("尚无常态分配");
   for (const row of rows) {
     const r = s.resources.find((x) => x.id === row.resourceId)!;
-    if (row.assignments.length > 1) {
-      r.sharingMode = "shared";
-      r.updatedAt = now;
-    }
     const pieces = routineIntervals(s, p, r, now);
     for (const a of row.assignments)
       add(
@@ -87,6 +86,7 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
         { groupId: a.groupId, purpose: a.purpose, weeklyDemandId: a.demandId, priority: "normal", weeklySection: "day" },
         r.id,
         pieces,
+        row.assignments.length > 1,
       );
   }
   p.rows = structuredClone(rows);

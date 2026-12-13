@@ -237,6 +237,10 @@ function visibleWorkspace(p: WeeklyPlan, hidden: Set<string>, contact: boolean, 
     return sec;
   };
   w.sections = { day: safe(w.sections.day), multi: safe(w.sections.multi) };
+  if (w.meeting?.dayShares) {
+    if (!contact) delete w.meeting.dayShares;
+    else w.meeting.dayShares = w.meeting.dayShares.filter(x => !hidden.has(x.resourceId));
+  }
   w.previousRows = contact ? w.previousRows.filter(r => !hidden.has(r.resourceId)) : [];
   w.suppressions = w.suppressions.filter(x => !hidden.has(x.resourceId));
   delete w.routineReassignments;

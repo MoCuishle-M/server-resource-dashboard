@@ -352,8 +352,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const issues = result.slots.filter((x) => x.requested > x.capacity);
   const allowed = multi
     ? ready.length > 0
-    : !day.noGuarantee && !day.shortage && day.groups.some((g) => g.reserved.length || g.assigned.length);
-  const carry = day.groups.filter((g) => g.inherited && !g.d && w.participantGroupIds.includes(g.groupId));
+    : !day.noGuarantee && !day.shortage && !day.invalidManual && day.groups.some((g) => g.reserved.length || g.assigned.length);
   useEffect(() => {
     onDirty(canEdit && (!!edit || dirty));
     return () => onDirty(false);
@@ -364,7 +363,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         type: "weekly.meeting." + name,
         planId: p.id,
         section: part,
-        editRevision: (edit || dirty) && !(edit?.kind === "edit" && !edit.d) ? editRevision : s.revision,
+        editRevision: (edit || dirty) && !(edit?.kind === "edit" && !edit.d && !("manualResourceIds" in data)) ? editRevision : s.revision,
         ...data,
       },
       message,
@@ -426,6 +425,14 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
       ? [...new Set(publishedDay.filter((b) => b.groupId === g.groupId).map((b) => b.resourceId))]
       : [...g.reserved, ...g.assigned];
   const isProtected = (id: string) => s.resources.some((r) => r.id === id && w.meeting!.reservedRacks.includes(rackOf(r)));
+  const dayLabels = (ids: string[], groupId: string) => ids.map((id) => {
+    const peers = sec.published
+      ? [...new Set(publishedDay.filter((b) => b.resourceId === id && b.groupId !== groupId &&
+          publishedDay.some((a) => a.resourceId === id && a.groupId === groupId && a.startAt < b.endAt && b.startAt < a.endAt))
+          .map((b) => b.groupId))]
+      : (day.owners.get(id) ?? []).filter((x) => x !== groupId);
+    return resourceNames(s, [id]) + (peers.length ? "（与" + peers.map((x) => groupName(s, x)).join("、") + "共用）" : "");
+  }).join("、");
   const reservedCount = (p.resourceIds ?? []).filter(isProtected).length;
   const rackLabel = reservedSummary(w.meeting!.reservedRacks, reservedCount);
   const board = multi
@@ -678,29 +685,6 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                 </>
               ) : (
                 <>
-                  {!multi && manage && !!carry.length && (
-                    <button
-                      className="button"
-                      disabled={busy}
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            "仅补入未填报组的上周常态台数？\n" +
-                              carry.map((g) => names(g.groupId) + " " + g.inherited + " 台").join("、"),
-                          )
-                        )
-                          void action("save", {
-                            items: carry.map((g) => ({
-                              groupId: g.groupId,
-                              title: "沿用上周常态分配",
-                              desired: g.inherited,
-                            })),
-                          });
-                      }}
-                    >
-                      沿用上周
-                    </button>
-                  )}
                   {!multi && !admin ? (
                     <button className="button primary" disabled={busy} onClick={() => setEdit({ kind: "edit", d: mine })}>
                       {mine ? "修改本组需求" : "填写本组需求"}
@@ -971,8 +955,10 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                     <span className="wm-error">全时可用 {day.protectedPool.length} 台</span>
                   )}
                   <span>
-                    其他柜 {day.groups.reduce((n, g) => n + g.count, 0)} / {day.flex.length} 台
+                    其他柜 {day.required} / {day.flex.length} 台
                   </span>
+                  {!!day.sharedCount && <span className="wm-positive">共用 {day.sharedCount} 台</span>}
+                  {day.sourceWeek && <span>沿用 {day.sourceWeek.slice(5).replace("-", "/")} 周分配</span>}
                   {day.shortage > 0 && <b className="wm-error">超出 {day.shortage} 台</b>}
                   {day.noGuarantee && <b className="wm-error">常占柜无全时可用机器</b>}
                 </>
@@ -1007,12 +993,12 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                           <strong>{names(g.groupId)}</strong>
                         </td>
                         <td className="wm-desc">
-                          <span title={d?.title}>{d?.title || "—"}</span>
+                          <span title={d?.title}>{d?.title || (!sec.published && g.inherited ? "沿用上周" : "—")}</span>
                         </td>
                         <td>{d?.desired ?? "—"}</td>
 
                         <td>
-                          {negotiate && d ? (
+                          {negotiate && d && !g.manual && !g.paired.length ? (
                             <input
                               type="number"
                               min="0"
@@ -1030,8 +1016,11 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                         </td>
                         <td>{resourceNames(s, reserved) || "—"}</td>
                         <td className="wm-wrap">
-                          {resourceNames(s, assigned) || "—"}
-                          {!sec.published && g.count > assigned.length && (
+                          {g.manual && <span className="wm-tag">手选</span>}{" "}
+                          {dayLabels(assigned, g.groupId) || "—"}
+                          {g.invalidManual ? (
+                            <small className="wm-error">手选机器已失效，请重新选机</small>
+                          ) : !sec.published && g.count > assigned.length && (
                             <small className="wm-error">缺 {g.count - assigned.length} 台</small>
                           )}
                         </td>
@@ -1124,10 +1113,11 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           multi={multi}
           slot={edit.slot}
           d={edit.d}
+          routine={!multi && negotiate && (edit.d || edit.slot) ? day : undefined}
           busy={busy}
           close={close}
-          save={async (items) => {
-            if (await action("save", { items }, "需求已保存")) close();
+          save={async (items, selection) => {
+            if (await action("save", { items, ...selection }, "需求已保存")) close();
           }}
         />
       )}
@@ -1217,7 +1207,8 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                 <div key={g.groupId} className="wm-review">
                   <strong>{names(g.groupId)}</strong>
                   <div>
-                    {resourceNames(s, g.assigned) || "—"}
+                    {g.manual && <span className="wm-tag">手选</span>}{" "}
+                    {dayLabels(g.assigned, g.groupId) || "—"}
                     <small>常占柜　{resourceNames(s, g.reserved) || "—"}</small>
                   </div>
                 </div>
@@ -1231,7 +1222,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
             </button>
             <button
               className="button primary"
-              disabled={busy || edit.revision !== s.revision || (multi && !selected.length)}
+              disabled={busy || edit.revision !== s.revision || !allowed || (multi && !selected.length)}
               onClick={async () => {
                 if (await action("publish", { ids: selected, reviewedRevision: edit.revision }, "已写入使用排期")) close();
               }}

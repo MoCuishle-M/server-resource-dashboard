@@ -4,7 +4,8 @@ import { Miniflare } from "miniflare";
 import { readFile, readdir } from "node:fs/promises";
 import { loadState, saveState } from "../lib/repository";
 import { demoAdmin, demoContact } from "../lib/demo";
-import { mutate, serializePublic } from "../lib/domain";
+import { activeBookings, approvalConflicts, mutate, serializePublic } from "../lib/domain";
+import { bookingAvailability, requestPriorityPreview } from "../lib/priority";
 import { meetingDemo } from "../lib/meeting-demo";
 import {
   canStartMeeting,
@@ -346,6 +347,196 @@ test("partial publication is additive, stale, repeated and mixed-invalid batches
   assert.deepEqual(two.bookings.slice(0, 8), one.bookings);
   assert.equal(preview(two).totals.get("g1")!.published, 24);
 });
+const selectedMachines = ["server-09-0", "server-09-1", "server-09-2"];
+function selection(s: State, ids = selectedMachines, index = 0) {
+  return {
+    section: "day", editRevision: s.revision, items: [ws(s).sections.day.demands[index]], manualResourceIds: ids,
+  };
+}
+const routine = (s: State) => meetingRoutine(s, current(s), now);
+const nextDayPlan = (s: State) => act(s, "create", {
+  weekStart: chinaStamp(current(s).endAt!).slice(0, 10),
+  groups: ws(s).participantGroupIds,
+  resourceIds: current(s).resourceIds,
+  reservedRacks: ["12"],
+});
+
+test("an explicit day share counts once, pauses both owners for a multi task and carries both into the next week", () => {
+  const s = act(meetingDemo(now), "negotiate", { section: "day" });
+  const id = "server-02-3";
+  const ids = [...routine(s).groups[0].assigned, id];
+  const shared = act(s, "save", { ...selection(s, ids), quantity: 4, sharedResourceIds: [id] });
+  const plan = routine(shared);
+  assert.equal(plan.required, 24);
+  assert.equal(plan.sharedCount, 1);
+  assert.equal(plan.shortage, 0);
+  assert.deepEqual(plan.owners.get(id), ["g1", "g2"]);
+  assert.deepEqual(plan.groups[1].assigned, routine(s).groups[1].assigned);
+  assert.deepEqual(routine(serializePublic(shared, demoContact, now, true)).owners.get(id), ["g1", "g2"]);
+  const released = act(shared, "save", selection(shared, []));
+  assert.equal(routine(released).sharedCount, 0);
+  assert.equal(routine(released).shortage, 1);
+  assert.throws(() => day(released), /超出/);
+  const published = day(shared);
+  assert.deepEqual(published.resources, s.resources);
+  const task = multi(published).demands[1];
+  const out = publish(published, [task.id]);
+  const slots = ws(out).slots.filter((x) => task.slotIds.includes(x.id));
+  const bookings = out.bookings.filter((b) => b.resourceId === id && b.status === "scheduled");
+  for (const t of slots) assert.deepEqual(bookings.filter((b) => overlaps(b, t)).map((b) => b.groupId), [task.groupId]);
+  assert.deepEqual(bookings.filter((b) => b.startAt === slots.at(-1)!.endAt).map((b) => b.groupId).sort(), ["g1", "g2"]);
+  const next = nextDayPlan(out);
+  const p = next.weeklyPlans[1];
+  const inherited = meetingRoutine(next, p, now);
+  assert.equal(inherited.required, 24);
+  assert.equal(inherited.sharedCount, 1);
+  assert.deepEqual(inherited.groups.map((g) => g.assigned), plan.groups.map((g) => g.assigned));
+  assert.deepEqual(inherited.groups.map((g) => g.reserved), plan.groups.map((g) => g.reserved));
+  assert.equal(p.v2!.sections.multi.demands.length, 0);
+  assert.equal(p.v2!.sections.day.demands.length, 0);
+  const ready = act(next, "negotiate", { planId: p.id, section: "day" });
+  const copied = act(ready, "publish", { planId: p.id, section: "day", reviewedRevision: ready.revision });
+  const secondWeek = copied.weeklyPlans[1];
+  assert.equal(meetingRoutine(copied, secondWeek, now).groups[0].count, 4);
+  assert.deepEqual(secondWeek.v2!.sections.day.rows.find((r) => r.resourceId === id)?.assignments.map((a) => a.groupId), ["g1", "g2"]);
+  const changed = meetingRoutine(next, p, now, { g1: 2, g3: 5 });
+  assert.equal(changed.sharedCount, 1);
+  assert.equal(changed.shortage, 0);
+  const zero = act(next, "save", { planId: p.id, section: "day", items: [{ groupId: "g1", title: "本周无需额外机器", desired: 0 }] });
+  const freed = meetingRoutine(zero, zero.weeklyPlans[1], now);
+  assert.equal(freed.groups[0].assigned.length, 0);
+  assert.deepEqual(freed.owners.get(id), ["g2"]);
+  assert.equal(freed.sharedCount, 0);
+});
+
+test("a week-only share survives multi relocation without opening the resource to unrelated bookings", () => {
+  const s = act(meetingDemo(now), "negotiate", { section: "day" });
+  const id = "server-02-0";
+  s.resources.find(r => r.id === id)!.sharingMode = "exclusive";
+  const ids = [id, ...routine(s).groups[1].assigned.slice(1)];
+  const shared = day(act(s, "save", { ...selection(s, ids, 1), sharedResourceIds: [id] }));
+  assert.equal(shared.resources.find(r => r.id === id)!.sharingMode, "exclusive");
+  const queued = act(shared, "save", { items: [
+    { title: "临时多机", groupId: "g3", desired: 1, slotIds: ["1-午间"], operator: { name: "演示" } },
+  ] });
+  const task = multi(queued).demands.at(-1)!;
+  const published = publish(queued, [task.id]);
+  const [moving] = preview(published).live.get(task.id)!;
+  assert.equal(moving.resourceId, id);
+  const restored = move(published, moving.id, "server-02-1");
+  const peers = activeBookings(restored, moving.startAt).filter(b => b.resourceId === id);
+  assert.deepEqual(peers.map(b => b.groupId).sort(), ["g1", "g2"]);
+  assert.equal(bookingAvailability(peers[0], peers, false)[0].sharedWith.length, 1);
+  const resource = restored.resources.find(r => r.id === id)!;
+  // Even a globally shareable machine cannot admit a third group into a negotiated pair.
+  resource.sharingMode = "shared";
+  const extra = { ...restored.requests[0], resourceIds: [id], groupId: "g4", weeklyPlanId: undefined,
+    weeklySection: undefined, startAt: moving.startAt, endAt: moving.endAt };
+  assert.equal(approvalConflicts(restored, extra).length, 2);
+  assert.equal(requestPriorityPreview(resource, peers, extra, "normal")!.blocking.length, 2);
+  resource.sharingMode = "exclusive";
+  peers[0].priority = "high";
+  assert.deepEqual(activeBookings(restored, moving.startAt).filter(b => b.resourceId === id), [peers[0]]);
+});
+
+test("a group can opt into sharing another manual pick without stealing it or adding a third owner", () => {
+  const s = act(meetingDemo(now), "negotiate", { section: "day" });
+  const manual = act(s, "save", selection(s));
+  const id = selectedMachines[0];
+  const other = selection(manual, [id, ...routine(manual).groups[1].assigned.slice(1)], 1);
+  assert.throws(() => act(manual, "save", other), /其他组手选/);
+  assert.throws(() => act(manual, "save", { ...other, sharedResourceIds: ["server-11-4"] }), /本组选中/);
+  assert.throws(() => act(manual, "save", { ...selection(manual), sharedResourceIds: [id] }), /原分配/);
+  const next = act(manual, "save", { ...other, sharedResourceIds: [id] });
+  assert.deepEqual(routine(next).owners.get(id), ["g1", "g2"]);
+  assert.equal(routine(next).required, 23);
+  assert.throws(() => act(next, "save", { ...selection(next, [id], 2), quantity: 1, sharedResourceIds: [id] }), /两个组/);
+  const reset = act(next, "save", selection(next, [], 1));
+  assert.deepEqual(routine(reset).owners.get(id), ["g1"]);
+  assert.deepEqual(routine(reset).groups[0].assigned, selectedMachines);
+  next.resources.find((r) => r.id === id)!.status = "maintenance";
+  assert.throws(() => day(next), /手选机器已不可用/);
+});
+
+test("no submissions start from actual day owners; only vacated or unavailable machines are replaced", () => {
+  const before = meetingDemo(now);
+  const published = day(before);
+  const next = nextDayPlan(published);
+  const p = next.weeklyPlans[1];
+  const prior = routine(before);
+  const auto = meetingRoutine(next, p, now);
+  assert.deepEqual(auto.groups.map((g) => g.assigned), prior.groups.map((g) => g.assigned));
+  const balanced = meetingRoutine(next, p, now, { g1: 4, g2: 2 });
+  assert.deepEqual(balanced.groups[0].assigned, [...prior.groups[0].assigned, prior.groups[1].assigned[2]]);
+  assert.deepEqual(balanced.groups.slice(2).map((g) => g.assigned), prior.groups.slice(2).map((g) => g.assigned));
+  next.resources.find((r) => r.id === "server-02-0")!.status = "maintenance";
+  const reduced = meetingRoutine(next, p, now, { g2: 2 });
+  assert.deepEqual(reduced.groups[0].assigned, ["server-02-1", "server-02-2", "server-02-5"]);
+  assert.equal(reduced.shortage, 0);
+  const draft = act(next, "negotiate", { planId: p.id, section: "day" });
+  assert.throws(() => act(draft, "publish", { planId: p.id, section: "day", reviewedRevision: draft.revision }), /超出/);
+});
+
+test("manual day picks move only displaced automatic machines and reach the published timeline", () => {
+  const s = act(meetingDemo(now), "negotiate", { section: "day" });
+  const next = act(s, "save", selection(s));
+  const groups = routine(next).groups;
+  assert.deepEqual(groups[0].assigned, selectedMachines);
+  assert.deepEqual(groups.map((g) => g.reserved), routine(s).groups.map((g) => g.reserved));
+  assert.equal(new Set(groups.flatMap((g) => g.assigned)).size, 24);
+  for (const g of routine(s).groups.slice(1)) {
+    for (const id of g.assigned.filter((id) => !selectedMachines.includes(id)))
+      assert.ok(groups.find((x) => x.groupId === g.groupId)!.assigned.includes(id));
+  }
+  assert.deepEqual(preview(next).assignments, preview(s).assignments);
+  const contact = serializePublic(next, demoContact, now, true);
+  assert.deepEqual(routine(contact).groups[0].assigned, selectedMachines);
+  const out = day(next);
+  for (const id of selectedMachines) {
+    assert.deepEqual(ws(out).sections.day.rows.find((r) => r.resourceId === id)?.assignments.map((a) => a.groupId), ["g1"]);
+    assert.ok(out.bookings.some((b) => b.resourceId === id && b.groupId === "g1" && b.status === "scheduled"));
+  }
+  assert.throws(() => act(out, "save", selection(out)), /已完成/);
+});
+
+test("only administrators negotiating the current draft may pick available, non-reserved machines once", () => {
+  const collecting = meetingDemo(now);
+  assert.throws(() => act(collecting, "save", selection(collecting), demoContact), { status: 403 });
+  assert.throws(() => act(collecting, "save", selection(collecting)), /先开始协商/);
+  const s = act(collecting, "negotiate", { section: "day" });
+  assert.throws(() => act(s, "save", selection(s), demoContact), { status: 403 });
+  assert.throws(() => act(s, "save", { ...selection(s), section: "multi" }), /白天常态/);
+  assert.throws(() => act(s, "save", selection(collecting)), { status: 409 });
+  assert.throws(() => act(s, "save", { ...selection(s), editRevision: undefined }), { status: 409 });
+  assert.throws(() => act(s, "save", selection(s, selectedMachines.slice(1))), /拟定台数/);
+  assert.throws(() => act(s, "save", selection(s, Array(3).fill(selectedMachines[0]))), /清单无效/);
+  for (const id of ["server-01-0", "server-12-0", "unknown"])
+    assert.throws(() => act(s, "save", selection(s, [id, ...selectedMachines.slice(1)])), /其他柜/);
+  const next = act(s, "save", selection(s));
+  assert.throws(() => act(next, "save", selection(next, selectedMachines, 1)), /其他组手选/);
+  const d = ws(next).sections.day.demands[0];
+  assert.throws(() => act(next, "adjust", { section: "day", items: [{ id: d.id, quantity: 2 }] }), /手选/);
+  const reduced = act(next, "save", { ...selection(next, selectedMachines.slice(1)), quantity: 2 });
+  assert.equal(routine(reduced).groups[0].count, 2);
+  assert.equal(routine(reduced).groups[0].d!.desired, 3);
+  assert.deepEqual(routine(reduced).groups[0].assigned, selectedMachines.slice(1));
+  const reset = act(next, "save", selection(next, []));
+  assert.deepEqual(routine(reset).groups[0].assigned, routine(s).groups[0].assigned);
+  assert.equal(ws(reset).sections.day.allocations.length, 0);
+  assert.equal(ws(act(next, "remove", { section: "day", id: d.id })).sections.day.allocations.length, 0);
+});
+
+test("a lost manual machine blocks publication even with spare capacity until reselected or released", () => {
+  const s = act(meetingDemo(now), "negotiate", { section: "day" });
+  const next = act(s, "save", { ...selection(s, selectedMachines.slice(1)), quantity: 2 });
+  next.resources.find((r) => r.id === selectedMachines[1])!.status = "maintenance";
+  assert.equal(routine(next).shortage, 0);
+  assert.equal(routine(next).groups[0].invalidManual, true);
+  assert.throws(() => act(next, "save", selection(next, selectedMachines.slice(1))), /其他柜/);
+  assert.throws(() => day(next), /手选机器已不可用/);
+  assert.ok(ws(day(act(next, "save", selection(next, [])))).sections.day.published);
+});
+
 test("routine protection shares eight servers among ten groups separately; a configurable different cabinet is excluded", () => {
   const s = meetingDemo(now),
     m = meetingRoutine(s, current(s), now);
@@ -436,7 +627,7 @@ test("timeline reassignment, cancellation and original machine carry-over surviv
   });
   assert.equal(created.weeklyPlans[1].v2!.sections.multi.demands.length, 0);
   assert.ok(
-    meetingRoutine(created, created.weeklyPlans[1], now, { g1: 4 }).groups[0].assigned.includes(direct.resourceIds[0]),
+    meetingRoutine(created, created.weeklyPlans[1], now).groups[0].assigned.includes(direct.resourceIds[0]),
   );
 });
 test("late maintenance and under-capacity never yield a partial task or oversubscribed day allocation", () => {
@@ -548,11 +739,19 @@ test("D1 reload keeps routine, draft order and partial multi requests and reject
     const s = meetingDemo(now);
     const [first, high, wait] = multi(s).demands;
     const before = await loadState(db);
-    const init = day(act(s, "reorder", {
+    const ordered = act(s, "reorder", {
       id: wait.id, targetId: first.id, slotId: "0-晚上", editRevision: s.revision,
-    }));
-    await saveState(db, before, init);
+    });
+    const draft = act(ordered, "negotiate", { section: "day" });
+    const picked = act(draft, "save", { ...selection(draft), sharedResourceIds: [selectedMachines[0]] });
+    await saveState(db, before, picked);
+    const persisted = await loadState(db);
+    assert.deepEqual(routine(persisted).groups[0].assigned, selectedMachines);
+    assert.deepEqual(routine(persisted).owners.get(selectedMachines[0]), ["g1", "g3"]);
+    const init = day(persisted);
+    await saveState(db, persisted, init);
     const reloaded = await loadState(db);
+    assert.equal(reloaded.bookings.filter((b) => b.resourceId === selectedMachines[0]).length, 2);
     assert.ok(preview(reloaded).assignments.has(wait.id));
     assert.ok(!preview(reloaded).assignments.has(first.id));
     const out = publish(reloaded, [high.id]);

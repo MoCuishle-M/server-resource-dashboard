@@ -187,6 +187,7 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
         const range = { startAt, endAt };
         const requestId = crypto.randomUUID();
         const booking: Booking = { ...range, id: crypto.randomUUID(), requestId, resourceId: row.resourceId, groupId,
+          ...(workspace.meeting && row.assignments.length > 1 ? { sharedRoutine: true } : {}),
           purpose: purpose || "常态分配", priority: "normal", status: "scheduled", parentId: "", createdAt: now, updatedAt: now };
         requests.set(requestId, { ...range, id: requestId, weeklyPlanId: plan.id, weeklyDemandId: demandId, weeklySection: "day",
           resourceIds: [row.resourceId], groupId, purpose: booking.purpose, priority: "normal", status: "approved",
@@ -208,9 +209,14 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
   for (const id of conflictChecks) {
     const b = bookings.get(id)!;
     const resource = resources.get(b.resourceId)!;
-    const overlapsBooking = scheduled.find(other => other.id !== id && other.resourceId === b.resourceId && overlaps(b, other)
-      && (resource.sharingMode !== "shared" || other.priority !== b.priority
-        || requests.get(b.requestId)?.weeklySection === "multi" || requests.get(other.requestId)?.weeklySection === "multi"));
+    const overlapsBooking = scheduled.find(other => {
+      if (other.id === id || other.resourceId !== b.resourceId || !overlaps(b, other)) return false;
+      const left = requests.get(b.requestId), right = requests.get(other.requestId);
+      if (other.priority !== b.priority || left?.weeklySection === "multi" || right?.weeklySection === "multi") return true;
+      if (b.sharedRoutine || other.sharedRoutine)
+        return !(b.sharedRoutine && other.sharedRoutine && left?.weeklyPlanId && left.weeklyPlanId === right?.weeklyPlanId);
+      return resource.sharingMode !== "shared";
+    });
     if (overlapsBooking) conflicts.push(`${resource.ip}：「${b.purpose}」与「${overlapsBooking.purpose}」重叠。`);
   }
   return { bookings: [...bookings.values()], requests: [...requests.values()], affectedBookingIds, routineChanges, priorityReplacements,
