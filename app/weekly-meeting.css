@@ -148,18 +148,18 @@
   font-size: 1.16em;
   color: var(--ink);
 }
-.wm-switch,
+.wm-board-head strong[tabindex] {
+  scroll-margin-top: 32px;
+}
+.wm-board-head .wm-jump {
+  color: #23568b;
+  gap: 4px;
+}
 .wm-tags {
   display: inline-flex;
   align-items: center;
   gap: 3px;
 }
-.wm-switch {
-  padding: 3px;
-  background: #f0f3f7;
-  border-radius: 8px;
-}
-.wm-switch button,
 .wm-tags button {
   display: inline-flex;
   align-items: center;
@@ -171,13 +171,6 @@
   color: #53667e;
   white-space: nowrap;
 }
-.wm-switch button[aria-pressed="true"] {
-  color: var(--ink);
-  background: white;
-  font-weight: 600;
-  box-shadow: 0 1px 3px #2b456a21;
-}
-.wm-switch button:hover,
 .wm-tags button:hover {
   color: #b8460c;
 }
@@ -195,9 +188,6 @@
   max-width: 100%;
   padding: 5px 8px;
   font-size: 1em;
-}
-.wm-reading .wm-filters {
-  padding-top: 0;
 }
 .wm-config {
   display: inline-flex;
@@ -456,11 +446,8 @@
   container-type: inline-size;
 }
 .wm-list .wm-scroll {
-  max-height: 620px;
-}
-.wm-reading .wm-scroll {
-  max-height: clamp(380px, 58vh, 900px);
-  border-bottom: 1px solid var(--line);
+  max-height: clamp(380px, 70vh, 900px);
+  scroll-padding-top: 48px;
 }
 .wm-list th {
   position: sticky;
@@ -576,14 +563,9 @@
 }
 .wm-list .wm-description {
   margin: 4px 0 0;
-  font-size: 0.92em;
-  color: #465468;
-}
-.wm-reading .wm-description {
-  font-size: 1em;
   color: #344255;
 }
-.wm-reading .wm-excerpt {
+.wm-list .wm-excerpt {
   -webkit-line-clamp: 4;
 }
 .wm-excerpt {

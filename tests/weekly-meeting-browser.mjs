@@ -52,6 +52,21 @@ try {
   await expect(current).toHaveText("2协商中");
   await expect(page.locator(".wm-over")).toHaveCount(1);
   const list = page.locator(".wm-list");
+  await expect(list).toHaveCount(1);
+  await expect(btn("任务列表")).toHaveCount(0);
+  const showDetails = async () => {
+    await btn("查看任务明细").click();
+    const heading = list.getByText("任务明细", { exact: true });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+    await expect(page.locator(".wm-board")).toBeVisible();
+  };
+  const returnToBoard = async () => {
+    await btn("返回看板").click();
+    const heading = page.getByText("时段看板", { exact: true });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+  };
   const rows = list.locator("tbody tr").filter({ has: page.locator(".wm-task") });
   const selectGroup = page.getByLabel("筛选使用组");
   const filterTag = (tag) => list.getByRole("button", { name: new RegExp("^" + tag + " ") });
@@ -59,8 +74,8 @@ try {
   await filterTag("开箱").click();
   await expect(rows).toHaveCount(5);
   await expect(rows.locator(".wm-tag")).toHaveText(Array(5).fill("开箱"));
-  await btn("任务列表").click();
-  await expect(page.locator(".wm-board")).toBeHidden();
+  await returnToBoard();
+  await showDetails();
   await expect(rows).toHaveCount(5);
   await selectGroup.selectOption({ label: "LLM" });
   await expect(rows).toHaveCount(1);
@@ -87,7 +102,7 @@ try {
   expect(await rows.locator(".wm-description").allTextContents()).toEqual(order);
   await btn("高优 奖励模型").click();
   await expect(btn("高优 奖励模型")).toHaveAttribute("aria-pressed", "false");
-  await btn("时段看板").click();
+  await returnToBoard();
   await expect(page.locator(".wm-board")).toBeVisible();
   await slot("0-晚上").locator(".wm-chip").filter({ hasText: "奖励模型" }).click();
   await expect(modal.locator("article")).toHaveCount(3);
@@ -174,14 +189,14 @@ try {
     await expect(btn(/填写需求|补录需求|修改本组需求|填写本组需求|^编辑$|^撤回$|^调整$/)).toHaveCount(0);
   };
   await expectReadOnly();
-  await btn("任务列表").click();
+  await showDetails();
   await filterTag("过点").click();
   await expect(rows).toHaveCount(5);
   await expect(list.locator(".wm-star:enabled")).toHaveCount(0);
   await expect(list).not.toContainText("演示用户2");
   await expectReadOnly();
   await filterTag("全部").click();
-  await btn("时段看板").click();
+  await returnToBoard();
   await slot("0-晚上").locator(".wm-chip").filter({ hasText: "奖励模型" }).click();
   await expect(modal.locator("article")).toHaveCount(3);
   await expect(modal).not.toContainText("演示用户2");
@@ -237,7 +252,7 @@ try {
   await expect(modal.locator(".wm-current")).toContainText("训练结束");
   await modal.getByRole("button", { name: "收起" }).click();
   await btn("关闭").click();
-  await btn("任务列表").click();
+  await showDetails();
   for (const t of ["开箱", "过点"]) {
     await filterTag(t).click();
     await expect(rows.filter({ hasText: "连续训练" })).toHaveCount(1);
@@ -247,7 +262,7 @@ try {
   await expect(list.getByRole("button", { name: "收起" })).toBeVisible();
   await filterTag("全部").click();
   await expect(created).toBeVisible();
-  await btn("时段看板").click();
+  await returnToBoard();
   await btn("填写需求").click();
   await modal.getByLabel("使用人").fill("小李");
   await modal.getByLabel("任务详情").fill("额外评测");
@@ -306,7 +321,7 @@ try {
   await expect(page.locator(".wm-list details")).toHaveCount(0);
   await expect(page.locator(".wm-list")).not.toContainText("192.0.2.");
   await expect(page.locator(".wm-list")).toContainText("拟分配 16 台");
-  await btn("任务列表").click();
+  await showDetails();
   await filterTag("开箱").click();
   await expect(rows.first()).toBeVisible();
   expect(await list.locator(".wm-scroll").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);

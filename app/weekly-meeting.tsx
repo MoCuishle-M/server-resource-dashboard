@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { CalendarDays, Plus, SlidersHorizontal, Star, GripVertical, Check, Columns3, List, ChevronRight } from "lucide-react";
+import { CalendarDays, Plus, SlidersHorizontal, Star, GripVertical, Check, ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
 import type { PublicState, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 import { calendarRange, shiftDate } from "@/lib/schedule";
 import { chinaStamp } from "@/lib/weekly-workspace";
@@ -258,7 +258,12 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
-  const [listView, setListView] = useState(false);
+  const boardHeading = useRef<HTMLElement>(null);
+  const detailsHeading = useRef<HTMLElement>(null);
+  function jumpTo(heading: HTMLElement | null) {
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start" });
+  }
   const [tag, setTag] = useState("");
   const [inspection, inspect] = useState<{ slotId: string; taskId?: string }>();
   const dragSource = useRef("");
@@ -382,9 +387,9 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     </button>
   );
   const taskList = multi && (
-    <section className={listView ? "wm-list wm-reading" : "panel wm-list"}>
+    <section className="panel wm-list">
       <div className="wm-board-head wm-filters">
-        {!listView && <strong>任务明细</strong>}
+        <strong ref={detailsHeading} tabIndex={-1}>任务明细</strong>
         <div className="wm-tags" role="group" aria-label="按任务标签筛选">
           {["", ...taskTags].map((t) => (
             <button key={t} aria-pressed={t === tag} onClick={() => setTag(t)}>
@@ -414,6 +419,9 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         <span className="wm-push" role="status">
           显示 {rows.length} / {sec.demands.length} 项
         </span>
+        <button className="text-button wm-jump" onClick={() => jumpTo(boardHeading.current)}>
+          返回看板 <ArrowUp size={14} />
+        </button>
       </div>
       <div className="wm-scroll" key={filter + ":" + tag}>
         <table>
@@ -652,21 +660,17 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         {multi ? (
           <>
             <div className="wm-board-head">
-              <div className="wm-switch" role="group" aria-label="多机任务视图">
-                <button aria-pressed={!listView} onClick={() => setListView(false)}>
-                  <Columns3 size={15} />时段看板
-                </button>
-                <button aria-pressed={listView} onClick={() => setListView(true)}>
-                  <List size={16} />任务列表
-                </button>
-              </div>
-              {!listView && <span>总需求 / 容量（台）</span>}
+              <strong ref={boardHeading} tabIndex={-1}>时段看板</strong>
+              <span>总需求 / 容量（台）</span>
               {issues.length > 0 && <b className="wm-error">{issues.length} 个时段超额</b>}
               <span className="wm-push">
                 已发布 {sec.demands.length - drafts.length}　拟分配 {ready.length}　待协调 {drafts.length - ready.length}
               </span>
+              <button className="text-button wm-jump" onClick={() => jumpTo(detailsHeading.current)}>
+                查看任务明细 <ArrowDown size={14} />
+              </button>
             </div>
-            <div className="wm-scroll" hidden={listView}>
+            <div className="wm-scroll">
               <div className="wm-board">
                 {slotDays(board, (x) => x.slot).map(({ date, weekday, label, items }) => {
                   const split = items.some((x) => x.slot.id.endsWith("上午"));
@@ -788,7 +792,6 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                 })}
               </div>
             </div>
-            {listView && taskList}
             <div className="wm-board-head">
               <strong>各组机时</strong>
               <span>台 × 小时</span>
@@ -937,7 +940,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           </>
         )}
       </section>
-      {!listView && taskList}
+      {taskList}
       {inspection && inspected && (
         <Dialog
           title={slotLabel(inspected.slot) + " · " + inspected.tasks.length + " 项任务"}
