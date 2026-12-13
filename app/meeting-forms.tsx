@@ -3,22 +3,28 @@ import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
-import { consecutive, duration, meetingGroups, meetingBounds, rackOf } from "@/lib/weekly-meeting";
+import { consecutive, duration, meetingGroups, meetingBounds, machineLabel, rackOf } from "@/lib/weekly-meeting";
 import type { Action, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 
 export type Run = (a: Action, msg?: string) => Promise<boolean>;
 export const groupName = (s: PublicState, id: string) => s.groups.find((g) => g.id === id)?.name ?? id;
-export const slotDay = (t: WeeklySlot) => t.label.slice(0, 2);
+const dateOf = (t: WeeklySlot) => chinaStamp(t.startAt).slice(0, 10);
+const dayLabel = (date: string) => "周" + "日一二三四五六"[new Date(date).getUTCDay()];
+export function slotDays<T>(items: T[], getSlot: (item: T) => WeeklySlot) {
+  const days = new Map<string, T[]>();
+  for (const item of items) {
+    const date = dateOf(getSlot(item));
+    if (!days.has(date)) days.set(date, []);
+    days.get(date)!.push(item);
+  }
+  return [...days].map(([date, items]) => ({ date, weekday: dayLabel(date), label: date.slice(5).replace("-", "/"), items }));
+}
 export const slotClock = (t: WeeklySlot) =>
   chinaStamp(t.startAt).slice(11) +
   "–" +
   (chinaStamp(t.endAt).slice(11) === "00:00" ? "24:00" : chinaStamp(t.endAt).slice(11));
 export const slotLabel = (t: WeeklySlot) =>
-  slotDay(t) +
-  (t.id.endsWith("凌晨") ? "次日 " : " ") +
-  chinaStamp(t.startAt).slice(5, 10).replace("-", "/") +
-  " " +
-  slotClock(t);
+  dayLabel(dateOf(t)) + " " + dateOf(t).slice(5).replace("-", "/") + " " + slotClock(t);
 export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const [node, setNode] = useState<HTMLDialogElement | null>(null),
     feedback = useContext(FeedbackContext);
@@ -91,6 +97,7 @@ export function Setup({
   const resources = pool.filter((r) => selected.includes(rackOf(r)));
   const [checked, setChecked] = useState(prev?.resourceIds ?? pool.filter((r) => r.status === "available").map((r) => r.id));
   const routineIds = resources.filter((r) => checked.includes(r.id) && r.status === "available").map((r) => r.id);
+  const range = plan?.v2 ? { startAt: plan.v2.startAt, endAt: plan.endAt! } : date && meetingBounds(date);
   return (
     <Dialog title={plan ? "分配范围" : "新建周计划"} close={close}>
       <form
@@ -122,7 +129,11 @@ export function Setup({
               onChange={(e) => setDate(e.target.value)}
             />
           </label>
-          {date && <span>14:00 至 {chinaStamp(meetingBounds(date).endAt).replaceAll("-", "/")}</span>}
+          {range && (
+            <span>
+              {chinaStamp(range.startAt).slice(11)} 至 {chinaStamp(range.endAt).replaceAll("-", "/")}
+            </span>
+          )}
         </div>
         <div className="wm-line">
           <strong>白天常态分配</strong>
@@ -136,7 +147,7 @@ export function Setup({
           {racks.map((id) => {
             const nodes = pool
               .filter((r) => rackOf(r) === id)
-              .sort((a, b) => a.ip.localeCompare(b.ip, "en", { numeric: true }));
+              .sort((a, b) => machineLabel(a).localeCompare(machineLabel(b), "zh", { numeric: true }));
             const ids = nodes.filter((r) => r.status === "available").map((r) => r.id),
               on = selected.includes(id);
             return (
@@ -174,14 +185,14 @@ export function Setup({
                 </div>
                 <div className="wm-nodes">
                   {nodes.map((r) => (
-                    <label key={r.id} title={r.name + " · " + r.ip}>
+                    <label key={r.id} title={machineLabel(r)}>
                       <input
                         type="checkbox"
                         disabled={!on || r.status !== "available"}
                         checked={on && routineIds.includes(r.id)}
                         onChange={() => setChecked(flip(checked, r.id))}
                       />
-                      {r.ip}
+                      {machineLabel(r)}
                     </label>
                   ))}
                 </div>
@@ -227,16 +238,26 @@ export function Slots({
     <div className="wm-times">
       <strong>参考时段 · {duration(slots, ids)} 小时</strong>
       <div>
-        {slots.map((t) => (
-          <button
-            type="button"
-            key={t.id}
-            aria-pressed={ids.includes(t.id)}
-            disabled={t.startAt < now && !ids.includes(t.id)}
-            onClick={() => onChange(slots.filter((x) => flip(ids, t.id).includes(x.id)).map((x) => x.id))}
-          >
-            {slotLabel(t)}
-          </button>
+        {slotDays(slots, (t) => t).map(({ date, weekday, label, items }) => (
+          <div className="wm-time-day" key={date}>
+            <strong>
+              {weekday} <small>{label}</small>
+            </strong>
+            <div>
+              {items.map((t) => (
+                <button
+                  type="button"
+                  key={t.id}
+                  aria-label={slotLabel(t)}
+                  aria-pressed={ids.includes(t.id)}
+                  disabled={t.startAt < now && !ids.includes(t.id)}
+                  onClick={() => onChange(slots.filter((x) => flip(ids, t.id).includes(x.id)).map((x) => x.id))}
+                >
+                  {slotClock(t)}
+                </button>
+              ))}
+            </div>
+          </div>
         ))}
       </div>
       {ids.length > 1 && !consecutive(slots, ids) && (

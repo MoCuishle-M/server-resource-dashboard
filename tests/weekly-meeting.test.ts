@@ -11,6 +11,8 @@ import {
   meetingRoutine,
   meetingBounds,
   meetingSlots,
+  meetingStage,
+  machineLabel,
   priorRoutine,
   duration,
   shiftSlots,
@@ -25,7 +27,10 @@ const multi = (s: State) => ws(s).sections.multi;
 const act = (s: State, type: string, data: Record<string, unknown> = {}, actor: Actor = demoAdmin) =>
   mutate(s, actor, { type: "weekly.meeting." + type, planId: current(s).id, section: "multi", ...data }, now);
 const publish = (s: State, ids: string[]) => act(s, "publish", { ids, reviewedRevision: s.revision });
-const day = (s: State) => act(s, "publish", { section: "day", reviewedRevision: s.revision });
+const day = (s: State) => {
+  const ready = ws(s).sections.day.status === "collecting" ? act(s, "negotiate", { section: "day" }) : s;
+  return act(ready, "publish", { section: "day", reviewedRevision: ready.revision });
+};
 const preview = (s: State) => meetingMulti(s, current(s), now);
 const reassign = (s: State, requestId: string, groupId: string) =>
   mutate(
@@ -41,20 +46,33 @@ const reassign = (s: State, requestId: string, groupId: string) =>
     now,
   );
 
-test("Beijing week is 14:00 to 14:00, only 16 whole slots, Sunday night ends Monday morning", () => {
+test("Beijing week contains seven lunches, Sunday morning stays continuous with no overlap", () => {
   const slots = meetingSlots("2026-12-14"),
     range = meetingBounds("2026-12-14");
-  assert.equal(chinaStamp(range.startAt), "2026-12-14 14:00");
-  assert.equal(chinaStamp(range.endAt), "2026-12-21 14:00");
-  assert.equal(slots.length, 16);
+  assert.equal(chinaStamp(range.startAt), "2026-12-14 12:00");
+  assert.equal(chinaStamp(range.endAt), "2026-12-21 12:00");
+  assert.equal(slots.length, 23);
+  const lunches = slots.filter((x) => x.id.endsWith("午间"));
+  assert.deepEqual(
+    lunches.map((t) => chinaStamp(t.startAt)),
+    Array.from({ length: 7 }, (_, i) => "2026-12-" + (14 + i) + " 12:00"),
+  );
+  assert.ok(lunches.every((t) => chinaStamp(t.endAt).endsWith("14:00")));
+  assert.ok(
+    slots.every((t, i) => t.startAt >= range.startAt && t.endAt <= range.endAt && (!i || slots[i - 1].endAt <= t.startAt)),
+  );
+  assert.equal(duration(slots, ["6-上午", "6-午间"]), 5);
   assert.equal(
     duration(
       slots,
       slots.map((t) => t.id),
     ),
-    102,
+    114,
   );
+  assert.equal(slots[0].startAt, range.startAt);
   assert.equal(chinaStamp(slots.at(-1)!.endAt), "2026-12-21 09:00");
+  assert.equal(range.endAt, meetingBounds("2026-12-21").startAt);
+  assert.equal(meetingSlots("2026-12-21")[0].startAt, range.endAt);
   assert.deepEqual(
     slots.filter((x) => x.id.endsWith("晚上")).map((x) => chinaStamp(x.startAt).slice(-5)),
     ["21:00", "21:00", "19:00", "21:00", "19:00", "19:00", "19:00"],
@@ -62,8 +80,83 @@ test("Beijing week is 14:00 to 14:00, only 16 whole slots, Sunday night ends Mon
   assert.deepEqual(shiftSlots(slots, ["0-晚上", "0-凌晨"], "0-凌晨", "3-凌晨"), ["3-晚上", "3-凌晨"]);
   assert.deepEqual(shiftSlots(slots, ["0-晚上", "0-凌晨"], "0-晚上", "1-凌晨"), []);
 });
-test("bulk submission needs only operator names, respects group ownership and hides names across groups", () => {
+test("independent stages lock contact writes through negotiation, partial publication and completion", () => {
   const s = meetingDemo(now);
+  const stage = (x: State) => meetingStage(multi(x), "multi");
+  assert.equal(meetingStage(ws(s).sections.day, "day"), "collecting");
+  assert.equal(stage(s), "negotiating");
+  assert.throws(() => act(s, "negotiate", { section: "day" }, demoContact), { status: 403 });
+  const item = { groupId: "g1", title: "补充任务", operator: { name: "甲" }, slotIds: ["0-午间"], desired: 1 };
+  const assertClosed = (x: State) => {
+    const id = multi(x).demands.find((d) => d.groupId === "g1" && !d.publishedAt)?.id;
+    assert.throws(() => act(x, "save", { items: [item] }, demoContact), { status: 403 });
+    assert.throws(() => act(x, "save", { items: [{ ...item, id }] }, demoContact), { status: 403 });
+    assert.throws(() => act(x, "remove", { id }, demoContact), { status: 403 });
+  };
+  assertClosed(s);
+  const d = ws(s).sections.day.demands[0];
+  const update = { section: "day", items: [{ ...d, title: "常态修改" }] };
+  const edited = act(s, "save", update, demoContact);
+  assert.equal(ws(edited).sections.day.demands[0].title, "常态修改");
+  assert.throws(() => act(s, "publish", { section: "day", reviewedRevision: s.revision }), /先开始协商/);
+  assert.throws(() => act(s, "adjust", { section: "day", items: [{ id: d.id, quantity: 2 }] }), /先开始协商/);
+  const n = act(edited, "negotiate", { section: "day" });
+  assert.throws(() => act(n, "save", update, demoContact), { status: 403 });
+  assert.throws(() => act(n, "remove", { section: "day", id: d.id }, demoContact), { status: 403 });
+  assert.equal(meetingStage(ws(n).sections.day, "day"), "negotiating");
+  assert.equal(n.bookings.length, 0);
+  const base = day(n);
+  assert.equal(meetingStage(ws(base).sections.day, "day"), "complete");
+  const first = publish(base, [multi(base).demands[0].id]);
+  assert.equal(stage(first), "partial");
+  assertClosed(first);
+  const rest = publish(first, [...preview(first).assignments.keys()]);
+  assert.equal(stage(rest), "partial");
+  const done = act(rest, "remove", { id: multi(rest).demands.find((d) => !d.publishedAt)!.id });
+  assert.equal(stage(done), "complete");
+  assert.throws(() => act(done, "save", { items: [item] }, demoContact), { status: 409 });
+  assert.throws(() => act(done, "save", { items: [item] }), { status: 409 });
+  assert.equal(meetingStage(ws(done).sections.day, "day"), "complete");
+});
+test("Monday lunch starts the new week, restores the routine at 14:00 and does not carry into the next week", () => {
+  const s = meetingDemo(now, true);
+  const request = { groupId: "g1", title: "周一午间", operator: { name: "甲" }, desired: 2, slotIds: ["0-午间"] };
+  const saved = act(s, "save", { items: [request] }, demoContact);
+  const ready = act(saved, "negotiate");
+  const task = multi(ready).demands.at(-1)!;
+  for (const out of [day(publish(ready, [task.id])), publish(day(ready), [task.id])]) {
+    assert.equal(preview(out).totals.get("g1")?.published, 4);
+    for (const b of preview(out).live.get(task.id)!) {
+      assert.equal(chinaStamp(b.startAt), "2026-12-14 12:00");
+      assert.equal(chinaStamp(b.endAt), "2026-12-14 14:00");
+      const rows = out.bookings.filter((x) => x.resourceId === b.resourceId && x.status === "scheduled");
+      assert.equal(rows.length, 2);
+      const routine = rows.find((x) => x.id !== b.id)!;
+      assert.equal(routine.startAt, b.endAt);
+      assert.equal(chinaStamp(routine.endAt), "2026-12-21 12:00");
+    }
+  }
+});
+test("a lunch replaces only the two scheduled routine hours and restores the original group", () => {
+  const s = day(meetingDemo(now));
+  const move = act(s, "adjust", { items: [{ id: multi(s).demands[2].id, slotIds: ["3-午间"] }] });
+  const task = multi(move).demands[2];
+  const out = publish(move, [task.id]);
+  const active = preview(out).live.get(task.id)!;
+  assert.equal(active.length, 8);
+  assert.equal(preview(out).totals.get(task.groupId)?.published, 16);
+  for (const b of active) {
+    assert.equal(chinaStamp(b.startAt), "2026-12-17 12:00");
+    assert.equal(chinaStamp(b.endAt), "2026-12-17 14:00");
+    const owner = s.bookings.find((x) => x.resourceId === b.resourceId)!;
+    const rows = out.bookings.filter((x) => x.resourceId === b.resourceId && x.status === "scheduled");
+    assert.equal(rows.filter((x) => overlaps(b, x)).length, 1);
+    assert.equal(rows.find((x) => x.endAt === b.startAt)?.groupId, owner.groupId);
+    assert.equal(rows.find((x) => x.startAt === b.endAt)?.groupId, owner.groupId);
+  }
+});
+test("bulk submission needs only operator names, respects group ownership and hides names across groups", () => {
+  const s = meetingDemo(now, true);
   const item = {
     groupId: "g1",
     desired: 2,
@@ -83,7 +176,7 @@ test("bulk submission needs only operator names, respects group ownership and hi
   assert.throws(() => act(s, "save", { items: [{ ...item, slotIds: ["5-上午"] }] }), /时段/);
   assert.throws(() => act(s, "save", { items: [{ ...item, operator: null }] }), /使用人/);
   for (const type of ["adjust", "publish", "config"]) assert.throws(() => act(next, type, {}, demoContact), { status: 403 });
-  const out = publish(next, [d.id]);
+  const out = publish(act(next, "negotiate"), [d.id]);
   for (const actor of [
     { ...demoContact, groupId: "g2" },
     { ...demoContact, userId: "", role: "visitor" as const },
@@ -96,7 +189,7 @@ test("high priority and continuous slots, overage vs unfulfilled machine hours, 
     m = preview(s),
     [first, high, wait] = multi(s).demands;
   assert.equal(m.slots[0].capacity, 24);
-  assert.equal(m.slots[0].requested, 28);
+  assert.equal(m.slots.find((x) => x.slot.id === "0-晚上")!.requested, 28);
   assert.equal(m.assignments.get(high.id)?.length, 12);
   assert.ok(!m.assignments.has(wait.id));
   assert.ok(m.assignments.has(first.id));
@@ -132,6 +225,10 @@ test("partial publication is additive, stale, repeated and mixed-invalid batches
 test("routine protection shares eight servers among ten groups separately; a configurable different cabinet is excluded", () => {
   const s = meetingDemo(now),
     m = meetingRoutine(s, current(s), now);
+  const sample = s.resources.find((x) => x.id === "server-02-0")!;
+  assert.equal(machineLabel(sample), "02柜01机");
+  assert.equal(machineLabel({ ...sample, name: "蓝区02柜节点08" }), "02柜08机");
+  assert.ok(!machineLabel({ ...sample, name: sample.ip }).includes(sample.ip));
   assert.equal(new Set(m.groups.flatMap((g) => g.reserved)).size, 8);
   assert.equal(new Set(m.groups.flatMap((g) => g.assigned)).size, 24);
   assert.ok(m.groups.every((g) => g.reserved.length === 1));
@@ -224,7 +321,7 @@ test("late maintenance and under-capacity never yield a partial task or oversubs
   assert.equal(preview(s).slots[0].capacity, 16);
   assert.throws(() => day(s), /超出/);
   const high = multi(s).demands[1];
-  const slot = ws(s).slots[1];
+  const slot = ws(s).slots.find((t) => t.id === "0-凌晨")!;
   for (const r of s.resources.filter((r) => r.rack === "计算柜11" || r.rack === "计算柜01"))
     r.timeBlocks = [{ ...slot, kind: "upgrade", status: "active", updatedAt: now, createdAt: now }];
   assert.throws(() => publish(s, [high.id]), { status: 409 });
@@ -236,8 +333,7 @@ test("five racks: 01 independent, 32 routine servers, only 24 can be overlaid, d
   assert.ok([...pool].every((id) => !id.startsWith("server-01")));
   const high = multi(base).demands[1];
   const out = publish(base, [high.id]);
-  const during = ws(out).slots[0];
-  const next = ws(out).slots[1];
+  const [during, next] = ws(out).slots.filter((x) => high.slotIds.includes(x.id));
   const ids = preview(out)
     .live.get(high.id)!
     .map((b) => b.resourceId);

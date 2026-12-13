@@ -46,7 +46,7 @@ export function meetingDemo(clock?: string, contact = false): PublicState {
     [5, "视频理解", 8, ["3-晚上"]],
     [2, "推理加速", 8, ["4-凌晨"]],
     [1, "长序列回归", 16, ["5-晚上"]],
-    [7, "精度验收", 4, ["6-上午"]],
+    [7, "精度验收", 4, ["6-上午", "6-午间"]],
     [3, "策略测试", 8, ["6-凌晨"]],
   ];
   apply("save", {
@@ -60,7 +60,10 @@ export function meetingDemo(clock?: string, contact = false): PublicState {
       taskTags: [i % 2 ? "过点" : "开箱"],
     })),
   });
-  apply("adjust", { section: "multi", items: [{ id: s.weeklyPlans[0].v2!.sections.multi.demands[1].id, high: true }] });
+  if (!contact) {
+    apply("negotiate", { section: "multi" });
+    apply("adjust", { section: "multi", items: [{ id: s.weeklyPlans[0].v2!.sections.multi.demands[1].id, high: true }] });
+  }
   apply("save", {
     section: "day",
     items: names

@@ -40,15 +40,89 @@
   font-weight: 600;
 }
 .wm-bar {
-  padding: 0 18px;
+  padding: 0 18px 8px;
+  row-gap: 6px;
   border-bottom: 1px solid var(--line);
   min-height: 64px;
+}
+.wm-bar > * {
+  margin-top: 8px;
+}
+.wm-progress,
+.wm-progress ol,
+.wm-progress li {
+  display: flex;
+  align-items: center;
+}
+.wm-progress {
+  cursor: default;
+  gap: 12px;
+  color: var(--wm-muted);
+  font-size: 0.93em;
+  white-space: nowrap;
+}
+.wm-progress ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.wm-progress li {
+  gap: 5px;
+}
+.wm-progress li + li::before {
+  content: "";
+  width: 17px;
+  border-top: 1px solid #ced7e2;
+  margin: 0 3px 0 8px;
+}
+.wm-progress li span {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  background: #eff2f6;
+  border-radius: 50%;
+  font-size: 0.86em;
+}
+.wm-progress li[aria-current] {
+  color: #b8460c;
+  font-weight: 650;
+}
+.wm-progress li[aria-current] span {
+  background: #c64b13;
+  color: white;
+}
+.wm-progress li.past,
+.wm-progress:has([data-stage="complete"]) li[aria-current] {
+  color: #08785f;
+}
+.wm-progress li.past span,
+.wm-progress:has([data-stage="complete"]) li[aria-current] span {
+  background: #def5eb;
+  color: #08785f;
+}
+.wm-progress b {
+  font-size: 0.94em;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #fff3df;
+  color: #995408;
+}
+.wm-progress b[data-stage="complete"] {
+  background: #def5eb;
+  color: #08785f;
+}
+.wm-progress b[data-stage="partial"] {
+  background: #e9f1ff;
+  color: #245696;
 }
 .wm-tabs {
   gap: 24px;
 }
 .wm-tabs button {
-  padding: 19px 0;
+  padding: 18px 0;
+  margin-bottom: -8px;
+  margin-top: -8px;
   background: none;
   border: 0;
   border-bottom: 3px solid transparent;
@@ -119,10 +193,18 @@
 .wm-day {
   display: grid;
   grid-template-rows: subgrid;
-  grid-row: span 3;
+  grid-row: span 6;
   min-width: 0;
 }
+.wm-edge {
+  background: #f8fafc;
+  display: grid;
+  place-items: center;
+  color: var(--wm-muted);
+  border-radius: 5px;
+}
 .wm-day > header {
+  grid-row: 1;
   font-weight: 600;
   text-align: center;
   padding: 8px 0;
@@ -136,9 +218,10 @@
   font-weight: 400;
 }
 .wm-slot {
-  padding: 9px 7px 6px;
+  padding: 6px 7px;
   border: 1px solid #e3e9ef;
-  min-height: 108px;
+  min-height: 67px;
+  position: relative;
   border-radius: 5px;
   min-width: 0;
   background: white;
@@ -172,7 +255,7 @@
   border-radius: 4px;
   background: #e9eff5;
   overflow: hidden;
-  margin-bottom: 9px;
+  margin-bottom: 4px;
 }
 .wm-meter i {
   display: block;
@@ -194,15 +277,18 @@
   min-height: 28px;
 }
 .wm-plus {
-  border: 1px dashed #e2e7ee;
+  position: absolute;
+  inset: 0;
+  padding: 2.05em 6px 0 0;
+  margin: 0;
   color: #8394a8;
   background: none;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: flex-start;
+  justify-content: flex-end;
 }
 .wm-plus:hover {
-  background: #eff5fd;
+  background: #316caa0d;
   color: #316caa;
 }
 .wm-chip {
@@ -366,8 +452,25 @@
 }
 .wm-times > div {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
+}
+.wm-time-day {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 98px minmax(0, 1fr);
+  gap: 6px;
+}
+.wm-time-day > strong {
+  font-weight: 550;
+}
+.wm-time-day > strong small {
+  color: var(--wm-muted);
+  font-weight: 400;
+}
+.wm-time-day > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .wm-times button {
   padding: 9px 12px;
@@ -486,7 +589,7 @@
   .wm-push {
     margin: 0;
   }
-  .wm-dialog .wm-times > div {
+  .wm-time-day {
     grid-template-columns: minmax(0, 1fr);
   }
   .wm-top .wm-line {

@@ -1,4 +1,13 @@
-import type { Booking, Resource, State, WeeklyPlan, WeeklyServerRow, WeeklySlot } from "./types";
+import type {
+  Booking,
+  Resource,
+  State,
+  WeeklyPlan,
+  WeeklyServerRow,
+  WeeklySlot,
+  WeeklySectionName,
+  WorkspaceSection,
+} from "./types";
 import { blueA5, makeWeeklySlots, overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
 import { shiftDate } from "./schedule";
@@ -6,9 +15,49 @@ import { PLATFORM_GROUP_ID } from "./lingshu";
 
 export const rackOf = (r: Resource) =>
   (r.rack?.trim() || "未分柜").replace(/^(?:计算柜|机柜|柜)?\s*0*(\d+)柜?$/, (_, n: string) => n.padStart(2, "0"));
-export const meetingSlots = (week: string) => makeWeeklySlots(week).filter((x) => x.enabled);
+export function machineLabel(r: Resource) {
+  const rack = rackOf(r);
+  const node = r.name.match(/(?:CPU|节点|主机|柜)\s*[-_·]?\s*0*(\d+)\s*机?\s*$/i)?.[1];
+  if (node && /^\d+$/.test(rack)) return rack + "柜" + node.padStart(2, "0") + "机";
+  return (
+    r.name.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "").trim() ||
+    (/^\d+$/.test(rack) ? rack + "柜 · 节点未登记" : "节点未登记")
+  );
+}
+export function meetingSlots(week: string): WeeklySlot[] {
+  const slots = makeWeeklySlots(week).filter((x) => x.enabled);
+  const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+  // Monday lunch belongs to the week that begins at noon.
+  for (let day = 0; day < 7; day++) {
+    const date = shiftDate(week, day);
+    const at = (hour: number) => new Date(date + "T" + hour + ":00:00+08:00").toISOString();
+    const lunch = {
+      id: day + "-午间",
+      label: weekdays[day] + " " + date + " 午间 12:00–14:00",
+      startAt: at(12),
+      endAt: at(14),
+      enabled: true,
+      saturdayDay: day === 5,
+    };
+    // Keep the full Sunday morning selectable without counting its last two hours twice.
+    const morning = slots.find((x) => x.id === day + "-上午");
+    if (morning) {
+      morning.endAt = lunch.startAt;
+      morning.label = weekdays[day] + " " + date + " 上午 09:00–12:00";
+    }
+    slots.push(lunch);
+  }
+  return slots.sort((a, b) => a.startAt.localeCompare(b.startAt));
+}
+
+export function meetingStage(section: WorkspaceSection, part: WeeklySectionName) {
+  if (section.published) {
+    return part === "multi" && section.demands.some((d) => !d.publishedAt) ? "partial" : "complete";
+  }
+  return section.status === "draft" ? "negotiating" : "collecting";
+}
 export const meetingBounds = (week: string) => {
-  const at = (day: number) => new Date(shiftDate(week, day) + "T14:00:00+08:00").toISOString();
+  const at = (day: number) => new Date(shiftDate(week, day) + "T12:00:00+08:00").toISOString();
   return { startAt: at(0), endAt: at(7) };
 };
 export const meetingGroups = (s: State) => s.groups.filter((g) => g.id !== PLATFORM_GROUP_ID);

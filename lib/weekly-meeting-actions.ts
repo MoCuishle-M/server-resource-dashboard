@@ -1,7 +1,15 @@
 import type { Action, Actor, State, WeeklyPlan, WeeklySectionName, WorkspaceDemand, WorkspaceSection } from "./types";
 import { calendarRange } from "./schedule";
 import { blueA5, chinaStamp } from "./weekly-workspace";
-import { consecutive, meetingBounds, meetingGroups, meetingSlots, priorRoutine, rackOf } from "./weekly-meeting";
+import {
+  consecutive,
+  meetingBounds,
+  meetingGroups,
+  meetingSlots,
+  meetingStage,
+  priorRoutine,
+  rackOf,
+} from "./weekly-meeting";
 import { publishMulti, publishRoutine } from "./weekly-publication";
 
 type Helpers = {
@@ -106,7 +114,13 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
   const sec = w.sections[part],
     multi = part === "multi";
   if (!admin && !w.participantGroupIds.includes(actor.groupId)) fail("本组未参与此次排期", 403);
-  if (!multi && sec.published) fail("常态分配已发布", 409);
+  const stage = meetingStage(sec, part);
+  if (stage === "complete") fail("已完成分配，请到使用排期调整", 409);
+  if (!admin && stage !== "collecting") fail("已进入协商，需求填写已结束", 403);
+  function negotiateOnly() {
+    manage();
+    if (stage === "collecting") fail("请先开始协商", 409);
+  }
   function slots(value: unknown) {
     const ids = list(value, "时段");
     if (!consecutive(w.slots, ids)) fail("请选择相邻的开放时段");
@@ -122,6 +136,13 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
   }
   let summary = "";
   switch (a.type) {
+    case "weekly.meeting.negotiate": {
+      manage();
+      if (stage !== "collecting") fail("当前阶段已变更", 409);
+      sec.status = "draft";
+      summary = "开始协商";
+      break;
+    }
     case "weekly.meeting.config": {
       manage();
       if (p.publishedAt) fail("已有发布结果，本周范围已固定", 409);
@@ -180,7 +201,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       break;
     }
     case "weekly.meeting.adjust": {
-      manage();
+      negotiateOnly();
       if (!Array.isArray(a.items) || !a.items.length || a.items.length > 200) fail("请填写调整内容");
       for (const item of a.items) {
         const d = editable(item?.id);
@@ -199,7 +220,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       break;
     }
     case "weekly.meeting.publish": {
-      manage();
+      negotiateOnly();
       if (a.reviewedRevision !== s.revision) fail("安排已更新，请重新核对", 409);
       if (multi) publishMulti(s, p, actor, now, list(a.ids, "发布清单"), fail);
       else publishRoutine(s, p, actor, now, fail);
