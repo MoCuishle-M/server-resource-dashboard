@@ -1,4 +1,5 @@
-import type { Actor, Booking, Resource, State, UsageRequest, WeeklyPlan, WeeklySlot, WorkspaceAllocation } from "./types";
+import type { Actor, Booking, Resource, State, UsageRequest, WeeklyPlan, WeeklyServerAssignment, WeeklyServerRow, WeeklySlot, WeeklyWorkspace, WorkspaceAllocation } from "./types";
+import type { TimelineRange } from "./schedule";
 import { overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
 import { blueA5, meetsRackRequirement, overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
 
@@ -21,6 +22,32 @@ export function movableBooking(booking: Booking, request: UsageRequest | undefin
 type WeeklyMove = { plan: WeeklyPlan; slot: WeeklySlot; allocation: WorkspaceAllocation; from: string; to: string };
 type MoveCheck = { message: string; status: number };
 const rejected = (message: string, status = 409): never => { throw Object.assign(new Error(message), { status }); };
+
+function routineRanges(workspace: WeeklyWorkspace, row: WeeklyServerRow, range: TimelineRange) {
+  const reassignments = (workspace.routineReassignments ?? [])
+    .filter(change => change.resourceId === row.resourceId && overlaps(change, range));
+  const suppressions = workspace.suppressions.filter(change => change.resourceId === row.resourceId);
+  const ranges: (WeeklyServerAssignment & TimelineRange)[] = [];
+  for (const assignment of row.assignments) {
+    let pieces = [{ ...assignment, ...range }];
+    for (const change of reassignments) {
+      pieces = pieces.flatMap(piece => {
+        if (piece.groupId !== change.fromGroupId || !overlaps(piece, change)) return [piece];
+        const reassigned = { ...piece, groupId: change.groupId, purpose: change.purpose,
+          startAt: piece.startAt > change.startAt ? piece.startAt : change.startAt,
+          endAt: piece.endAt < change.endAt ? piece.endAt : change.endAt };
+        return [...subtractRanges(piece, [change]).map(remaining => ({ ...piece, ...remaining })), reassigned];
+      });
+    }
+    for (const piece of pieces) {
+      const excluded = suppressions.filter(change => !change.groupId || change.groupId === piece.groupId);
+      const covered = ranges.filter(existing => existing.groupId === piece.groupId);
+      for (const interval of subtractRanges({ startAt: piece.startAt, endAt: piece.endAt }, [...excluded, ...covered]))
+        ranges.push({ ...piece, ...interval });
+    }
+  }
+  return ranges;
+}
 
 function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, actor: Pick<Actor, "userId" | "displayName">) {
   const bookings = new Map(s.bookings.map(b => [b.id, b]));
@@ -87,15 +114,21 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
     touchedPlans.set(plan.id, copy);
     const snap = copy.v2!.sections.multi.published!;
     const allocations = snap.allocations.filter(a => a.slotId === slot.id);
-    const before = new Set(allocations.flatMap(a => a.resourceIds));
+    // A meeting slot can reuse a machine after cancellation while retaining its published history.
+    const live = copy.v2!.meeting ? s.bookings.filter(booking => {
+      const owner = requests.get(booking.requestId);
+      return booking.status === "scheduled" && owner?.weeklyPlanId === plan.id
+        && owner.weeklySection === "multi" && overlaps(booking, slot);
+    }) : undefined;
+    const before = new Set(live ? live.map(booking => booking.resourceId) : allocations.flatMap(a => a.resourceIds));
     for (const a of allocations) {
       const mapping = new Map(weekly.filter(m => m.plan.id === plan.id && m.slot.id === slot.id && m.allocation.demandId === a.demandId)
         .map(({ from, to }) => [from, to]));
       a.resourceIds = a.resourceIds.map(id => mapping.get(id) ?? id);
     }
     const ids = allocations.flatMap(a => a.resourceIds);
-    const after = new Set(ids);
-    if (after.size !== ids.length) return rejected(`周计划「${slot.label}」有多机任务占用同一机器。`);
+    const after = new Set(live ? live.map(booking => destinations.get(booking.id) ?? booking.resourceId) : ids);
+    if (!live && after.size !== ids.length) return rejected(`周计划「${slot.label}」有多机任务占用同一机器。`);
     changedSlots.set(`${plan.id}/${slot.id}`, { before, after, slot, plan: copy });
   }
   for (const plan of touchedPlans.values()) {
@@ -150,20 +183,18 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
     if (restore.startAt >= restore.endAt) continue;
     for (const row of workspace.sections.day.published?.rows ?? []) {
       if (!before.has(row.resourceId) || after.has(row.resourceId)) continue;
-      for (const assignment of row.assignments) {
-        const suppressions = workspace.suppressions.filter(x => x.resourceId === row.resourceId && (!x.groupId || x.groupId === assignment.groupId));
-        for (const range of subtractRanges(restore, suppressions)) {
-          const requestId = crypto.randomUUID();
-          const booking: Booking = { ...range, id: crypto.randomUUID(), requestId, resourceId: row.resourceId, groupId: assignment.groupId,
-            purpose: assignment.purpose || "常态分配", priority: "normal", status: "scheduled", parentId: "", createdAt: now, updatedAt: now };
-          requests.set(requestId, { ...range, id: requestId, weeklyPlanId: plan.id, weeklyDemandId: assignment.demandId, weeklySection: "day",
-            resourceIds: [row.resourceId], groupId: booking.groupId, purpose: booking.purpose, priority: "normal", status: "approved",
-            applicantId: actor.userId, applicantName: actor.displayName, createdAt: now, reviewedAt: now, reviewer: actor.displayName,
-            reviewNote: "批量换机后恢复周计划常态分配" });
-          saveBooking(booking);
-          conflictChecks.add(booking.id);
-          routineChanges.push({ kind: "restore", resourceId: booking.resourceId, groupId: booking.groupId, purpose: booking.purpose, ...range });
-        }
+      for (const { groupId, purpose, demandId, startAt, endAt } of routineRanges(workspace, row, restore)) {
+        const range = { startAt, endAt };
+        const requestId = crypto.randomUUID();
+        const booking: Booking = { ...range, id: crypto.randomUUID(), requestId, resourceId: row.resourceId, groupId,
+          purpose: purpose || "常态分配", priority: "normal", status: "scheduled", parentId: "", createdAt: now, updatedAt: now };
+        requests.set(requestId, { ...range, id: requestId, weeklyPlanId: plan.id, weeklyDemandId: demandId, weeklySection: "day",
+          resourceIds: [row.resourceId], groupId, purpose: booking.purpose, priority: "normal", status: "approved",
+          applicantId: actor.userId, applicantName: actor.displayName, createdAt: now, reviewedAt: now, reviewer: actor.displayName,
+          reviewNote: "批量换机后恢复周计划常态分配" });
+        saveBooking(booking);
+        conflictChecks.add(booking.id);
+        routineChanges.push({ kind: "restore", resourceId: booking.resourceId, groupId, purpose: booking.purpose, ...range });
       }
     }
   }

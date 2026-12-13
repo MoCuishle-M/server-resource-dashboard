@@ -32,6 +32,8 @@ const day = (s: State) => {
   return act(ready, "publish", { section: "day", reviewedRevision: ready.revision });
 };
 const preview = (s: State) => meetingMulti(s, current(s), now);
+const move = (s: State, bookingId: string, resourceId: string) =>
+  mutate(s, demoAdmin, { type: "schedule.move", moves: [{ bookingId, resourceId }], draftRevision: s.revision }, now);
 const reassign = (s: State, requestId: string, groupId: string) =>
   mutate(
     s,
@@ -401,6 +403,60 @@ test("five racks: 01 independent, 32 routine servers, only 24 can be overlaid, d
   const guaranteed = (s: State) => s.bookings.filter((b) => b.resourceId.startsWith("server-12"));
   assert.deepEqual(guaranteed(out), guaranteed(base));
 });
+test("reassigning restored routine use applies only to that request's interval", () => {
+  let s = act(day(meetingDemo(now)), "save", { items: [
+    { title: "第一项", groupId: "g2", desired: 1, slotIds: ["1-午间"], operator: { name: "演示甲" } },
+    { title: "第二项", groupId: "g3", desired: 1, slotIds: ["2-午间"], operator: { name: "演示乙" } },
+  ] });
+  const [first, second] = multi(s).demands.slice(-2);
+  s = publish(s, [first.id, second.id]);
+  const [a] = preview(s).live.get(first.id)!;
+  const [b] = preview(s).live.get(second.id)!;
+  assert.equal(a.resourceId, b.resourceId);
+  const source = a.resourceId, target = "server-02-1", newGroup = "g7";
+  const owner = ws(s).sections.day.published!.rows.find(row => row.resourceId === source)!.assignments[0].groupId;
+  assert.notEqual(owner, newGroup);
+  const restoreFor = (state: State, slot: { startAt: string; endAt: string }) =>
+    state.bookings.find(booking => booking.resourceId === source && booking.status === "scheduled"
+      && booking.startAt === slot.startAt && booking.endAt === slot.endAt);
+
+  s = move(s, a.id, target);
+  const fragment = restoreFor(s, a)!;
+  assert.equal(fragment.groupId, owner);
+  s = reassign(s, fragment.requestId, newGroup);
+  assert.equal(restoreFor(s, a)?.groupId, newGroup);
+  s = move(s, b.id, target);
+  assert.equal(restoreFor(s, b)?.groupId, owner);
+
+  // Cover and uncover the edited interval again. Its own reassignment still applies.
+  s = move(s, a.id, source);
+  s = move(s, a.id, target);
+  assert.equal(restoreFor(s, a)?.groupId, newGroup);
+  assert.equal(restoreFor(s, a)?.purpose, "调整后");
+  assert.equal(restoreFor(s, b)?.groupId, owner);
+});
+
+test("a canceled allocation reused by a later batch does not block moving another machine", () => {
+  let s = act(meetingDemo(now), "save", { items: [
+    { title: "旧任务", groupId: "g1", desired: 1, slotIds: ["1-午间"], operator: { name: "演示甲" } },
+    { title: "补发任务", groupId: "g2", desired: 2, slotIds: ["1-午间"], operator: { name: "演示乙" } },
+  ] });
+  const [first, second] = multi(s).demands.slice(-2);
+  s = publish(s, [first.id]);
+  const [canceled] = preview(s).live.get(first.id)!;
+  s = mutate(s, demoAdmin, { type: "request.cancel", id: canceled.requestId, note: "取消旧任务" }, now);
+  s = publish(s, [second.id]);
+  const live = preview(s).live.get(second.id)!;
+  const reused = live.find(booking => booking.resourceId === canceled.resourceId)!;
+  const moving = live.find(booking => booking.resourceId !== reused.resourceId)!;
+  assert.throws(() => move(s, moving.id, reused.resourceId), { status: 409 });
+  const destination = "server-02-2";
+  const out = move(s, moving.id, destination);
+  assert.deepEqual(preview(out).live.get(second.id)?.map(booking => booking.resourceId).sort(),
+    [reused.resourceId, destination].sort());
+  assert.equal(out.bookings.find(booking => booking.id === canceled.id)?.status, "cancelled");
+});
+
 test("D1 reload keeps routine, draft order and partial multi requests and rejects a stale publish", async () => {
   const mf = new Miniflare({
     modules: true,

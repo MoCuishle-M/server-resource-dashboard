@@ -225,6 +225,7 @@ export type WorkspaceSection = {
 };
 export type WeeklyWorkspace = {
   meeting?: { reservedRacks: string[] };
+  routineReassignments?: (Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt"> & { fromGroupId: string })[];
   modelTags?: WorkspaceModelTag[];
   setup?: { completedAt: string; by: string };
   version: 2; startAt: string; slots: WeeklySlot[]; participantGroupIds: string[];
