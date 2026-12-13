@@ -93,6 +93,9 @@ export type Booking = {
   priority: Priority;
   // Projected for visible bookings whose full source request may be private.
   dedicated?: true;
+  // Only the co-assigned day bookings share. The inventory mode stays unchanged.
+  sharedRoutine?: true;
+  weeklyUse?: "regular" | "multi";
   status: "scheduled" | "cancelled" | "preempted" | "released";
   parentId: string;
   createdAt: string;
@@ -210,6 +213,8 @@ export type WeeklyExcelPool = {
   cards: Record<string, number>;
   extraWindows: WeeklyPeriod[];
   multiWindows?: WeeklyPeriod[];
+  regularResourceIds?: string[];
+  multiResourceIds?: string[];
 };
 export type WeeklyExcelDemand = {
   id: string;
@@ -220,6 +225,7 @@ export type WeeklyExcelDemand = {
   purpose: string;
   user: string;
   timing: string;
+  slotIds?: string[];
   actual?: number;
   shareCount?: number;
   share?: boolean;
@@ -241,6 +247,15 @@ export type WeeklyExcelDraft = {
   decisions: Record<string, string>;
 };
 export type WeeklyExcelPlan = {
+  workflow?: "intake";
+  summarySyncedAt?: string;
+  summary?: {
+    regular: { resourceId: string; groupIds: string[] }[];
+    multi: {
+      demandId: string; poolId: WeeklyPoolId; rack: string; groupId: string; purpose: string;
+      user: string; priority: boolean; quantity: number; startAt: string; endAt: string;
+    }[];
+  };
   inputVersion: number;
   pools: Partial<Record<WeeklyPoolId, WeeklyExcelPool>>;
   regular: WeeklyExcelRow[];

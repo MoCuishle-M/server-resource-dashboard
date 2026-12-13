@@ -155,7 +155,7 @@ export function weeklyDayCapacity(s: Pick<State, "resources" | "bookings">, p: W
   };
 }
 
-type Segment = WeeklyExcelRow & { demand?: WeeklyExcelDemand; weeklyExclusive?: boolean };
+type Segment = WeeklyExcelRow & { demand?: WeeklyExcelDemand; weeklyExclusive?: boolean; sharedRoutine?: boolean };
 export type WeeklyExcelValidation = {
   issues: string[];
   gaps: { id: string; label: string; message: string }[];

@@ -5,8 +5,11 @@ import type { PublicState, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceD
 import { calendarRange, shiftDate } from "@/lib/schedule";
 import { chinaStamp } from "@/lib/weekly-workspace";
 import {
+  canStartMeeting,
   consecutive,
   duration,
+  isCoordinatingWeek,
+  meetingBounds,
   meetingMulti,
   meetingRoutine,
   meetingStage,
@@ -29,9 +32,11 @@ import {
 } from "./meeting-forms";
 import { Planner } from "./weekly-workspace";
 import WeeklyAllocation from "./weekly-allocation";
+import { WeeklyExcelPlan, SyncProgress } from "./weekly-excel-workspace";
+import WeeklyIntake from "./weekly-intake";
 import "./weekly-meeting.css";
 
-type Props = { state: PublicState; busy: boolean; onAction: Run; onDirty: (v: boolean) => void };
+type Props = { state: PublicState; busy: boolean; onAction: Run; onDirty: (v: boolean) => void; openSchedule: () => void };
 type PlanProps = Props & { plan: WeeklyPlan };
 const fmt = (n: number) => Number(n.toFixed(1));
 const resourceNames = (s: PublicState, ids: string[]) =>
@@ -60,19 +65,33 @@ function slotRow(t: WeeklySlot, split: boolean) {
 
 export default function WeeklyMeeting(props: Props) {
   const { state: s, busy, onAction: run, onDirty } = props;
-  const [week, setWeek] = useState(""),
-    [setup, setSetup] = useState<"create" | "config">(),
+  const today = chinaStamp(s.now).slice(0, 10);
+  const monday = chinaStamp(calendarRange(today, "week").startAt).slice(0, 10);
+  const upcoming = today === monday ? monday : shiftDate(monday, 7);
+  const [showArchives, setShowArchives] = useState(false);
+  const archives = s.weeklyPlans.filter(p => (p.v2 || p.v3 && !p.v3.workflow) && !isCoordinatingWeek(p, s.now));
+  const plans = s.weeklyPlans
+    .filter((p) => p.v3?.workflow === "intake" || isCoordinatingWeek(p, s.now) || showArchives && archives.includes(p))
+    .sort((a, b) => b.weekStart.localeCompare(a.weekStart));
+  const preferred = plans.find((p) => p.weekStart === upcoming) ?? plans[0];
+  const [week, setWeek] = useState(preferred?.weekStart),
+    [setup, setSetup] = useState<{ week: string; plan?: WeeklyPlan }>(),
+    [creating, setCreating] = useState(false),
     [dirty, setDirty] = useState(false);
-  const monday = chinaStamp(calendarRange(chinaStamp(s.now).slice(0, 10), "week").startAt).slice(0, 10);
-  const plans = s.weeklyPlans.filter((x) => x.v2).sort((a, b) => b.weekStart.localeCompare(a.weekStart));
-  const plan = plans.find((p) => p.weekStart === (week || monday)) ?? plans[0];
-  let next = plan && plan.weekStart >= monday ? shiftDate(plan.weekStart, 7) : monday;
+  const plan = plans.find((p) => p.weekStart === week) ?? preferred;
+  const blank = plan && canStartMeeting(s, plan, s.now);
+  const range = blank ? meetingBounds(plan.weekStart) : plan?.v2 && { startAt: plan.v2.startAt, endAt: plan.endAt! };
+  let next = upcoming;
   while (s.weeklyPlans.some((p) => p.weekStart === next)) next = shiftDate(next, 7);
   const admin = s.actor.role === "admin";
+  const receipts = admin ? s.weeklyPlans.filter((p) => !p.v3?.workflow && p.v3?.published?.hosts.length && p.endAt! > s.now) : [];
   useEffect(() => {
-    onDirty(dirty || !!setup);
+    setWeek(plan?.weekStart);
+  }, [plan?.weekStart]);
+  useEffect(() => {
+    onDirty(dirty || !!setup || creating);
     return () => onDirty(false);
-  }, [onDirty, dirty, setup]);
+  }, [onDirty, dirty, setup, creating]);
   return (
     <div className="wm">
       <div className="wm-top">
@@ -83,6 +102,7 @@ export default function WeeklyMeeting(props: Props) {
               <select
                 aria-label="排期周"
                 value={plan.weekStart}
+                disabled={busy}
                 onChange={(e) => {
                   if (!dirty || window.confirm("放弃未保存的更改？")) {
                     setDirty(false);
@@ -96,18 +116,23 @@ export default function WeeklyMeeting(props: Props) {
                   </option>
                 ))}
               </select>
-              <span>
-                {chinaStamp(plan.v2!.startAt).slice(11)} 至 {chinaStamp(plan.endAt!).slice(5).replace("-", "/")}
-              </span>
+              {range && (
+                <span>
+                  {chinaStamp(range.startAt).slice(11)} 至 {chinaStamp(range.endAt).slice(5).replace("-", "/")}
+                </span>
+              )}
             </>
           ) : (
-            <span>还没有周计划</span>
+            <span>暂无待协调的周计划</span>
           )}
+          {!!archives.length && <button type="button" className="text-button" aria-pressed={showArchives} disabled={busy || dirty} onClick={() => setShowArchives(!showArchives)}>
+            {showArchives ? "收起历史周次" : "查看历史周次"}
+          </button>}
         </div>
         {admin && (
           <div className="wm-line">
             {plan?.v2?.meeting && !plan.publishedAt && plan.endAt! > s.now && (
-              <button className="button" disabled={busy || dirty} onClick={() => setSetup("config")}>
+              <button className="button" disabled={busy || dirty} onClick={() => setSetup({ week: plan.weekStart, plan })}>
                 <SlidersHorizontal size={16} />
                 分配范围
               </button>
@@ -115,7 +140,7 @@ export default function WeeklyMeeting(props: Props) {
             <button
               className={"button" + (!plan ? " primary" : "")}
               disabled={busy || dirty}
-              onClick={() => setSetup("create")}
+              onClick={() => setCreating(true)}
             >
               <Plus size={16} />
               新建周计划
@@ -124,28 +149,77 @@ export default function WeeklyMeeting(props: Props) {
         )}
       </div>
       {plan ? (
-        plan.v2?.meeting ? (
+        plan.v3?.workflow === "intake" ? (
+          <WeeklyIntake key={plan.id} s={s} p={plan} busy={busy} run={run} onDirty={setDirty} openSchedule={props.openSchedule} />
+        ) : blank ? (
+          <section className="panel wm-empty">
+            {admin ? (
+              <button className="button primary" disabled={busy} onClick={() => run({ type: "weekly.v3.startIntake", planId: plan.id }, "已开启本周需求收集")}>
+                <SlidersHorizontal size={16} />
+                开启周需求收集
+              </button>
+            ) : "等待管理员开放本周需求收集。"}
+          </section>
+        ) : plan.v3 ? (
+          <div className="weekly-workspace weekly-excel">
+            <WeeklyExcelPlan key={plan.id} s={s} p={plan} busy={busy} run={run} onDirty={setDirty} />
+          </div>
+        ) : plan.v2?.meeting ? (
           <Meeting
             key={plan.id + ":" + s.actor.userId + ":" + s.actor.role}
             {...props}
             onDirty={setDirty}
             plan={plan}
-            configure={() => setSetup("config")}
+            configure={() => setSetup({ week: plan.weekStart, plan })}
           />
         ) : (
           <Existing key={plan.id} {...props} onDirty={setDirty} plan={plan} />
         )
       ) : (
         <div className="panel wm-empty">
-          {admin ? "新建周计划后，组接口人就可以填写需求。" : "等待管理员开放本周需求收集。"}
+          已发布的安排可在「使用排期」查看。
         </div>
+      )}
+      {receipts.length > 0 && (
+        <details className="panel weekly-excel-overview">
+          <summary>服务器同步回执</summary>
+          {receipts.map((p) => (
+            <div key={p.id}>
+              <strong>{p.weekStart} 周</strong>
+              <SyncProgress p={p} demo={s.demo} />
+            </div>
+          ))}
+        </details>
+      )}
+      {creating && (
+        <Dialog title="新建周计划" close={() => setCreating(false)}>
+          <form onSubmit={async e => {
+            e.preventDefault();
+            const date = String(new FormData(e.currentTarget).get("week"));
+            const existing = s.weeklyPlans.find(p => p.weekStart === date);
+            if (existing) {
+              if (canStartMeeting(s, existing, s.now)) {
+                if (!(await run({ type: "weekly.v3.startIntake", planId: existing.id }, "已开启本周需求收集"))) return;
+              } else if (!plans.some(p => p.id === existing.id)) {
+                await run({ type: "weekly.v3.create", workflow: "intake", weekStart: date });
+                return;
+              }
+            } else if (!(await run({ type: "weekly.v3.create", workflow: "intake", weekStart: date }, "周计划已创建"))) return;
+            setWeek(date);
+            setCreating(false);
+          }}>
+            <label className="field"><span>周起始日期（北京时间周一）</span><input type="date" name="week" required defaultValue={next} /></label>
+            <div className="modal-footer"><button type="button" className="button" onClick={() => setCreating(false)}>取消</button>
+              <button className="button primary" disabled={busy}>打开周计划</button></div>
+          </form>
+        </Dialog>
       )}
       {setup && (
         <Setup
           s={s}
           busy={busy}
-          week={setup === "create" ? next : plan!.weekStart}
-          plan={setup === "create" ? undefined : plan}
+          week={setup.week}
+          plan={setup.plan}
           close={() => setSetup(undefined)}
           save={async (a) => {
             if (await run(a)) {

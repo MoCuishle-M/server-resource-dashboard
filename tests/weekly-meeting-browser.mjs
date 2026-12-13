@@ -1,4 +1,6 @@
+import { build } from "esbuild";
 import { chromium, expect } from "playwright/test";
+import ExcelJS from "exceljs";
 const base = process.env.BASE_URL || "http://127.0.0.1:5173";
 const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome" });
 try {
@@ -11,6 +13,11 @@ try {
   const modal = page.getByRole("dialog");
   const current = page.locator(".wm-progress [aria-current=step]");
   const progress = page.locator(".wm-progress b");
+  const picker = page.getByRole("combobox", { name: "排期周", exact: true });
+  const expectSingleEntry = async () => {
+    await expect(picker).toHaveCount(1);
+    await expect(btn(/^(周会排期|Excel 排期|旧版周计划)$/)).toHaveCount(0);
+  };
   await page.goto(base + "/demo?meeting");
   await expect(page.locator(".wm-routine")).toBeVisible();
   await expect(current).toHaveText("1填写中");
@@ -27,9 +34,7 @@ try {
   await btn("保存范围").click();
   await expect(btn("常占机器：09柜，共8台")).toBeVisible();
   await btn("新建周计划").click();
-  await expect(modal).toContainText(/12:00 至 .*12:00/);
-  await expect(page.getByLabel("柜 09 用途")).toHaveValue("reserved");
-  await expect(page.getByLabel("柜 12 用途")).toHaveValue("normal");
+  await expect(modal.getByLabel("周起始日期（北京时间周一）")).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
   await btn("取消").click();
   await page.reload();
   await btn("多机任务").click();
@@ -204,7 +209,9 @@ try {
   await expect(page.locator(".timeline-booking").filter({ hasText: "强化训练" }).first()).toBeVisible();
   console.log("PASS: 40 machines, cabinet/node selection, drag and hour change, priority, publish one, routine, timeline");
   await page.reload();
+  await expect(page.locator(".wm-routine")).toBeVisible();
   await page.getByLabel("演示角色").selectOption("contact");
+  await expect(page.getByLabel("演示角色")).toHaveValue("contact");
   await btn("多机任务").click();
   await expect(btn("分配范围")).toHaveCount(0);
   await expect(btn(/核对发布/)).toHaveCount(0);
@@ -353,6 +360,126 @@ try {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
   console.log("PASS: contact entry and edit without employee ID, operator privacy, visitor, narrow display");
+
+  // Reproduce the production combination: an expired five-step plan and a reserved, empty Excel week.
+  const bundled = await build({
+    stdin: {
+      contents: 'export { demoAdmin, demoContact } from "./lib/demo"; export { meetingDemo } from "./lib/meeting-demo"; export { mutate, serializePublic } from "./lib/domain";',
+      resolveDir: process.cwd(),
+    },
+    bundle: true, platform: "node", format: "esm", write: false,
+  });
+  const { demoAdmin, demoContact, meetingDemo, mutate, serializePublic } = await import(
+    `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
+  );
+  const now = "2026-12-13T04:00:00.000Z";
+  let actor = demoAdmin;
+  let state = meetingDemo(now);
+  state.weeklyPlans = [];
+  state = mutate(state, actor, { type: "weekly.v2.create", weekStart: "2026-11-09" }, "2026-11-08T04:00:00.000Z");
+  state = mutate(state, actor, { type: "weekly.v3.create", weekStart: "2026-12-14" }, now);
+  const id = state.weeklyPlans[1].id;
+  const response = () => ({ json: serializePublic(state, actor, now, true) });
+  await page.route("**/api/state", (route) => route.fulfill(response()));
+  await page.route("**/api/npu-live/fleet", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/action", (route) => {
+    const action = route.request().postDataJSON();
+    try {
+      state = mutate(state, actor, action, now);
+      return route.fulfill(response());
+    } catch (error) {
+      console.error(`${action.type}: ${error.message}`);
+      return route.fulfill({ status: error.status ?? 500, json: { error: error.message } });
+    }
+  });
+  await page.setViewportSize({ width: 1354, height: 1253 });
+  const openWeekly = async () => {
+    await page.goto(base);
+    await btn("每周需求与排期").click();
+    await expectSingleEntry();
+    await expect(picker.locator("option")).toHaveText(["2026-12-14 周"]);
+  };
+  await openWeekly();
+  await btn("新建周计划").click();
+  await expect(modal.getByLabel("周起始日期（北京时间周一）")).toHaveValue("2026-12-21");
+  await modal.getByLabel("周起始日期（北京时间周一）").fill("2026-12-14");
+  await btn("打开周计划").click();
+  await expect(modal).toHaveCount(0);
+  await btn("设置参与服务器").click();
+  const machineCheckbox = modal.getByRole("checkbox", { name: /演示柜02-CPU1 192/ });
+  await machineCheckbox.check();
+  await btn("保存参与服务器").click();
+  await btn("蓝区 A5 多机使用").click();
+  await btn("设置参与服务器").click();
+  await machineCheckbox.check();
+  await modal.getByLabel("演示柜02-CPU1卡数", { exact: true }).fill("8");
+  await btn("保存参与服务器").click();
+  expect(state.weeklyPlans).toHaveLength(2);
+  expect(state.weeklyPlans[1].id).toBe(id);
+  actor = demoContact;
+  await openWeekly();
+  await expect(btn("新建周计划")).toHaveCount(0);
+  await btn("填写诉求").click();
+  await modal.getByLabel("预期台数").fill("1");
+  await modal.getByLabel("使用事项").fill("本组常态需求");
+  await btn("保存诉求").click();
+  await expect(page.locator(".weekly-intake-content")).toContainText("本组常态需求");
+  await btn("蓝区 A5 多机使用").click();
+  await btn("填写诉求").click();
+  await modal.getByLabel("所需卡数").fill("8");
+  await modal.getByLabel("使用事项").fill("多机训练验证");
+  await modal.getByLabel("特殊时间或使用要求").fill("晚上到次日凌晨连续跑完");
+  await modal.getByRole("checkbox").nth(1).check();
+  await modal.getByRole("checkbox").nth(2).check();
+  await btn("保存诉求").click();
+  await expect(page.locator(".weekly-intake-content")).toContainText("晚上到次日凌晨连续跑完");
+  actor = demoAdmin;
+  await openWeekly();
+  await expect(page.locator(".weekly-intake-content")).toContainText("本组常态需求");
+  await page.getByRole("spinbutton", { name: /实际台数/ }).fill("1");
+  await btn("保存").click();
+  await btn("蓝区 A5 多机使用").click();
+  await page.getByRole("checkbox", { name: "优先满足" }).click();
+  await expect(page.getByRole("checkbox", { name: "优先满足" })).toBeChecked();
+  await btn("结束收集").click();
+  const saving = page.waitForEvent("download");
+  await btn("导出 Excel").click();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(await (await saving).path());
+  await expect(page.locator(".weekly-intake")).toContainText("Excel 编排中");
+  const [regularDemand, multiDemand] = state.weeklyPlans[1].v3.demands;
+  const detail = workbook.getWorksheet("分配明细");
+  detail.addRow(["常态", "server-02-0", regularDemand.groupId, regularDemand.id, "", ""]);
+  detail.addRow(["多机", "server-02-0", multiDemand.groupId, multiDemand.id, "2026-12-14 22:00", "2026-12-15 01:00"]);
+  await btn("前往使用排期").click();
+  await btn("排期导入").click();
+  await modal.getByLabel("已复核的 Excel 排期").setInputFiles({
+    name: "复核排期.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
+  });
+  await expect(modal).toContainText("导入预览");
+  await btn("保存核对稿").click();
+  await expect(modal).toContainText("已保存的核对稿");
+  await btn("确认导入正式排期").click();
+  await expect(modal).toHaveCount(0);
+  await btn("每周需求与排期").click();
+  await expect(page.locator(".weekly-intake")).toContainText("等待管理员同步本周排期简表");
+  await btn("排期同步").click();
+  await expect(page.getByRole("heading", { name: "蓝区 A5 常态占用简表" })).toBeVisible();
+  await btn("蓝区 A5 多机使用").click();
+  await expect(page.locator(".intake-matrix td.intake-priority")).toHaveCount(2);
+  await expect(page.locator(".intake-matrix td.intake-priority").first()).toContainText("多机训练验证");
+  await page.setViewportSize({ width: 508, height: 850 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1354, height: 1253 });
+  await btn("新建周计划").click();
+  await btn("打开周计划").click();
+  await expect(picker).toHaveValue("2026-12-21");
+  await expect(page.locator(".weekly-intake-content")).toContainText("暂无诉求");
+  await picker.selectOption("2026-12-14");
+  await expect(page.getByRole("heading", { name: "蓝区 A5 常态占用简表" })).toBeVisible();
+  expect(errors).toEqual([]);
+  console.log("PASS: blank week reuse, contact intake, priority, Excel upload in schedule, summary sync and week navigation");
 } finally {
   await browser.close();
 }

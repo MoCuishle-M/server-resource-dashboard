@@ -6,6 +6,7 @@ import {
   weeklyDayShareCount, weeklyPoolIds, weeklyPools, weeklyRowLabels, weeklyWindowRules, weeklyWindows,
 } from "./weekly-excel-plan";
 import { chinaStamp, overlaps } from "./weekly-workspace";
+import { intakeMachines, intakePools, intakePreviousGroups, intakeRackName, intakeScheduleSummary, intakeSlots, validateIntakeWorkbook } from "./weekly-intake";
 
 const contract = "服务器周排期 / 1";
 const allocationHeaders = ["类型", "机器编号", "使用组编号", "需求编号", "开始（北京时间）", "结束（北京时间）"];
@@ -73,6 +74,10 @@ function requestedStartDay(timing: string, days: string[]) {
 export async function makeWeeklyDemandWorkbook(s: Pick<State, "groups">, p: WeeklyPlan) {
   const { default: ExcelJS } = await import("exceljs");
   const book = new ExcelJS.Workbook();
+  if (p.v3?.workflow === "intake") {
+    writeIntakeDemands(book, s, p);
+    return book;
+  }
   const { demands, pools } = p.v3!;
   const group = (id: string) => s.groups.find(g => g.id === id)?.name ?? id;
   const sorted = demands.slice().sort((a, b) => group(a.groupId).localeCompare(group(b.groupId), "zh-CN"));
@@ -144,6 +149,10 @@ function writeMultiDemandSheet(multi: Worksheet, weekStart: string, demands: Wee
 export async function makeWeeklyExcelWorkbook(s: Source, p: WeeklyPlan, now: string) {
   const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.Workbook();
+  if (p.v3?.workflow === "intake") {
+    writeIntakeWorkbook(workbook, s, p, now);
+    return workbook;
+  }
   const w = p.v3!, range = weeklyExcelRange(p.weekStart);
   const group = (id: string) => s.groups.find(g => g.id === id)?.name ?? id;
   const inputRows = w.draft?.rows ?? w.regular;
@@ -283,6 +292,143 @@ export async function makeWeeklyExcelWorkbook(s: Source, p: WeeklyPlan, now: str
   finish(premises, [19, 25, 26, 40, 15, 12, 12, 47, 13, 15]);
   finish(guide, [18, 104]);
   return workbook;
+}
+
+type Book = import("exceljs").Workbook;
+type IntakeEntry = { row: string; text: string; priority: boolean; inSlot: (slot: ReturnType<typeof intakeSlots>[number]) => boolean };
+const priorityColor = "FFFFE2AA";
+
+function writeIntakeMatrix(book: Book, p: WeeklyPlan, name: string, blue: boolean, rowLabel: string, labels: string[], entries: IntakeEntry[]) {
+  const slots = intakeSlots(p.weekStart, blue);
+  const sheet = book.addWorksheet(name, { views: [{ state: "frozen", xSplit: 1, ySplit: 3, showGridLines: false }] });
+  sheet.addRow([`${name} ${p.weekStart} 周（北京时间）`]);
+  sheet.mergeCells(1, 1, 1, slots.length + 1);
+  band(sheet, 1, 1, slots.length + 1, blue ? sectionColor : "FF217346", textColor);
+  for (const day of [...new Set(slots.map(slot => slot.day))]) {
+    const first = slots.findIndex(slot => slot.day === day), slot = slots[first];
+    const last = first + slots.filter(s => s.day === day).length + 1;
+    sheet.mergeCells(2, first + 2, 2, last);
+    sheet.getCell(2, first + 2).value = `${slot.weekday} ${slot.date.slice(5)}`;
+    band(sheet, 2, first + 2, last, headerColor);
+  }
+  sheet.getRow(3).values = [rowLabel, ...slots.map(slot => slot.label)];
+  band(sheet, 3, 1, slots.length + 1, timeColor);
+  for (const label of labels) {
+    const matching = entries.filter(entry => entry.row === label);
+    const cells = slots.map(slot => matching.filter(entry => entry.inSlot(slot)));
+    const count = Math.max(1, ...cells.map(cell => cell.length));
+    for (let i = 0; i < count; i++) {
+      const row = sheet.addRow([label, ...cells.map(cell => cell[i]?.text ?? "")]);
+      cells.forEach((cell, j) => {
+        if (cell[i]?.priority) row.getCell(j + 2).fill = { type: "pattern", pattern: "solid", fgColor: { argb: priorityColor } };
+      });
+    }
+  }
+  finish(sheet, [26, ...slots.map(() => 30)], 400);
+  addDemandTableBorders(sheet, slots.length + 1);
+}
+
+function writeIntakeDemands(book: Book, s: Pick<Source, "groups">, p: WeeklyPlan) {
+  const group = (id: string) => s.groups.find(g => g.id === id)?.name ?? id;
+  const demands = p.v3!.demands;
+  const day = book.addWorksheet("常态占用诉求", { views: [{ state: "frozen", ySplit: 1 }] });
+  day.addRow(["组名", "预期数量", "实际数量", "详细使用事项", "需求编号"]);
+  band(day, 1, 1, 5, sectionColor, textColor);
+  for (const d of demands.filter(d => d.kind === "day")) day.addRow([group(d.groupId), d.quantity, d.actual ?? "", d.purpose, d.id]);
+  finish(day, [20, 14, 14, 52, 40]);
+  for (const blue of [true, false]) {
+    const entries = demands.filter(d => d.kind === "multi" && (d.poolId === "blue-a5") === blue).map(d => ({
+      row: group(d.groupId), priority: !!d.priority, inSlot: (slot: ReturnType<typeof intakeSlots>[number]) => !!d.slotIds?.includes(slot.id),
+      text: [d.priority ? "优先满足" : "普通", d.user, `${weeklyPools[d.poolId]} · ${d.quantity} 卡`, d.purpose, d.timing, d.id].filter(Boolean).join("\n"),
+    }));
+    writeIntakeMatrix(book, p, blue ? "蓝区A5多机排期诉求" : "绿区A3多机排期诉求", blue, "组名", [...new Set(entries.map(entry => entry.row))], entries);
+  }
+}
+
+function writeIntakeWorkbook(book: Book, s: Source, p: WeeklyPlan, now: string) {
+  const w = p.v3!, group = (id: string) => s.groups.find(g => g.id === id)?.name ?? id;
+  const regular = book.addWorksheet("单机排期", { views: [{ state: "frozen", ySplit: 1 }] });
+  writeIntakeDemands(book, s, p);
+  const rows = w.draft?.rows ?? [];
+  const range = weeklyExcelRange(p.weekStart), before = intakePreviousGroups(s, p);
+  const official = w.published ? intakeScheduleSummary(s, p) : undefined;
+  const segments = official ? [] : validateIntakeWorkbook(s, p, rows, now).segments;
+  regular.addRow(["柜号", "服务器", "上一周使用情况", "本周使用情况", "特殊用途 / 备注"]);
+  band(regular, 1, 1, 5, sectionColor, textColor);
+  for (const resource of intakeMachines(s, p, "blue-a5", "regular")) {
+    const next = segments.filter(row => row.resourceId === resource.id && row.kind === "regular");
+    const current = official?.regular.find(row => row.resourceId === resource.id)?.groupIds ?? next.map(row => row.groupId);
+    regular.addRow([intakeRackName(resource), resource.name, [...(before.get(resource.id) ?? [])].map(group).join("、"),
+      current.map(group).join("、"), [...new Set(next.map(row => row.demand?.purpose).filter(Boolean))].join("、")]);
+  }
+  finish(regular, [26, 25, 26, 26, 52]);
+  for (const blue of [true, false]) {
+    const byTask = new Map<string, { demand: WeeklyExcelDemand; label: string; groupId: string; ranges: typeof segments }>();
+    for (const row of segments) {
+      if (row.kind !== "multi" || !row.demand || (row.demand.poolId === "blue-a5") !== blue) continue;
+      const resource = s.resources.find(r => r.id === row.resourceId)!;
+      const label = blue ? intakeRackName(resource) : group(row.groupId);
+      const key = JSON.stringify([label, row.demandId]);
+      const existing = byTask.get(key);
+      if (existing) existing.ranges.push(row);
+      else byTask.set(key, { demand: row.demand, label, groupId: row.groupId, ranges: [row] });
+    }
+    const labels = blue ? intakeMachines(s, p, "blue-a5", "multi").map(intakeRackName) : s.groups.map(g => g.name);
+    writeIntakeMatrix(book, p, blue ? "蓝区A5多机排期" : "绿区A3多机排期", blue, blue ? "柜号" : "组名", [...new Set(labels)],
+      official ? official.multi.filter(row => (row.poolId === "blue-a5") === blue).map(row => ({
+        row: blue ? row.rack : group(row.groupId), priority: row.priority, inSlot: slot => overlaps(row, slot),
+        text: [row.priority ? "优先满足" : "普通", `${row.user} · ${group(row.groupId)}`, row.purpose, `需求 ${row.quantity} 卡`].join("\n"),
+      })) : [...byTask.values()].map(({ demand, label, groupId, ranges }) => ({
+        row: label, priority: !!demand.priority, inSlot: slot => ranges.some(range => overlaps(range, slot)),
+        text: [demand.priority ? "优先满足" : "普通", `${demand.user} · ${group(groupId)}`, demand.purpose, `需求 ${demand.quantity} 卡`].join("\n"),
+      })));
+  }
+  const details = book.addWorksheet("分配明细", { views: [{ state: "frozen", ySplit: 1 }] });
+  details.addRow(allocationHeaders);
+  for (const row of rows) details.addRow([weeklyRowLabels[row.kind], row.resourceId, row.groupId, row.demandId, row.startAt, row.endAt]);
+  band(details, 1, 1, 6, sectionColor, textColor);
+  finish(details, [12, 40, 24, 40, 23, 23]);
+  const decisions = book.addWorksheet("处置说明");
+  decisions.addRow(decisionHeaders);
+  for (const [id, reason] of Object.entries(w.draft?.decisions ?? {})) decisions.addRow([id, reason]);
+  band(decisions, 1, 1, 2, sectionColor, textColor);
+  finish(decisions, [40, 65]);
+  const inventory = book.addWorksheet("参与服务器");
+  inventory.addRow(["类别", "机柜", "服务器", "机器编号", "多机卡数", "预约、维护或不可用时段"]);
+  const open = { startAt: intakeSlots(p.weekStart, true)[0].startAt, endAt: range.endAt };
+  for (const pool of intakePools) for (const kind of ["regular", "multi"] as const) {
+    for (const r of intakeMachines(s, p, pool, kind)) {
+      inventory.addRow([`${weeklyPools[pool]} ${weeklyRowLabels[kind]}`, intakeRackName(r), r.name, r.id,
+        kind === "multi" ? w.pools[pool]?.cards[r.id] : "", weeklyBlockers(s, r, open, now).map(b => `${dateText(b.startAt)} 至 ${dateText(b.endAt)}`).join("\n")]);
+    }
+  }
+  band(inventory, 1, 1, 6, sectionColor, textColor);
+  finish(inventory, [22, 27, 25, 40, 14, 42]);
+  const ids = book.addWorksheet("需求与组号");
+  ids.addRow(["需求编号", "使用组编号", "使用组", "类型", "资源池", "预期数量", "实际台数", "优先", "使用人", "使用事项", "所选时段（北京时间）", "特殊要求"]);
+  for (const d of w.demands) {
+    const slots = intakeSlots(p.weekStart, d.poolId === "blue-a5").filter(slot => d.slotIds?.includes(slot.id));
+    const row = ids.addRow([d.id, d.groupId, group(d.groupId), d.kind === "day" ? "常态" : "多机", weeklyPools[d.poolId],
+      d.quantity, d.actual ?? "", d.priority ? "优先满足" : "", d.user, d.purpose,
+      slots.map(slot => `${dateText(slot.startAt)} 至 ${dateText(slot.endAt)}`).join("\n"), d.timing]);
+    if (d.priority) row.getCell(8).fill = { type: "pattern", pattern: "solid", fgColor: { argb: priorityColor } };
+  }
+  band(ids, 1, 1, 12, sectionColor, textColor);
+  finish(ids, [40, 20, 18, 11, 20, 12, 12, 14, 20, 35, 43, 50], 400);
+  const guide = book.addWorksheet("编排说明");
+  guide.addRows([
+    ["项目", "填写方法"],
+    ["编排", "请 AI 根据本表的需求、参与服务器和开放时段填写「分配明细」，再人工修改和复核。每行填一台机器和一个时段，保留原编号、列名和工作表名。"],
+    ["常态", `填写「常态」及相应需求编号，起止时间留空。每组按实际台数分配，一台最多两组。常态每周一 14:00 交接（北京时间）。`],
+    ["多机", "优先安排橙色标记的诉求，满足每个时段所需的卡数。连续使用、时段可替换等要求以诉求文字为准。只在所选时段内填写北京时间起止，如 2026-12-14 21:00。多机占用结束后原常态安排恢复。"],
+    ["未满足", "无法安排的需求在「处置说明」填写编号与原因。"],
+    ["正式导入", "在「使用排期」上传核对后的原 Excel，确认后生效。然后在「每周需求与排期」点击「排期同步」查看简表。"],
+  ]);
+  band(guide, 1, 1, 2, sectionColor, textColor);
+  finish(guide, [18, 102]);
+  const metadata = book.addWorksheet("排期版本");
+  metadata.state = "veryHidden";
+  metadata.addRows([[contract], [p.id], [w.inputVersion], [weeklyWindowRules(p)]]);
 }
 
 function cellText(value: CellValue, location: string, time = false) {

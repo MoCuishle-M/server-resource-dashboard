@@ -60,6 +60,30 @@ export const meetingBounds = (week: string) => {
   const at = (day: number) => new Date(shiftDate(week, day) + "T12:00:00+08:00").toISOString();
   return { startAt: at(0), endAt: at(7) };
 };
+
+// The first publication marks the plan as published, even if the other section
+// or some tasks are still under negotiation.
+export function isCoordinatingWeek(p: WeeklyPlan, now: string) {
+  if (!p.endAt || p.endAt <= now) return false;
+  if (p.v3) return !p.v3.published && p.status !== "published";
+  if (!p.v2) return false;
+  const { day, multi } = p.v2.sections;
+  if (!p.v2.meeting) return day.status !== "published" || multi.status !== "published";
+  return meetingStage(day, "day") !== "complete" || meetingStage(multi, "multi") !== "complete";
+}
+
+// Reuse only an empty, unconfigured week. Never infer emptiness from a
+// particular group's demand list when writing the plan.
+export function canStartMeeting(s: State, p: WeeklyPlan, now: string) {
+  const w = p.v3;
+  return !!w && !w.workflow && !p.v2 && p.status === "collecting" && !p.publishedAt && isCoordinatingWeek(p, now) &&
+    meetingBounds(p.weekStart).endAt > now && !Object.keys(w.pools).length &&
+    !w.demands.length && !w.regular.length && !w.draft &&
+    !p.allocations.length && !p.confirmations.length && !p.deferred.length &&
+    !p.rows?.length && !p.resourceIds?.length &&
+    !s.weeklyDemands.some((d) => d.planId === p.id) && !s.requests.some((q) => q.weeklyPlanId === p.id);
+}
+
 export const meetingGroups = (s: State) => s.groups.filter((g) => g.id !== PLATFORM_GROUP_ID);
 export const hours = (slot: { startAt: string; endAt: string }) =>
   (Date.parse(slot.endAt) - Date.parse(slot.startAt)) / 3600000;

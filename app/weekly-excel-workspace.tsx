@@ -55,12 +55,12 @@ export default function WeeklyExcelWorkspace({ state: s, busy, onAction: run, on
       <Field label="新计划起始日期（周一）"><input type="date" name="weekStart" required defaultValue={monday} key={monday} /></Field>
       <button className="button primary" disabled={busy || dirty}>创建周计划</button>
     </form>}
-    {p ? <Plan key={p.id} s={s} p={p} busy={busy} run={run} onDirty={setDirty} />
+    {p ? <WeeklyExcelPlan key={p.id} s={s} p={p} busy={busy} run={run} onDirty={setDirty} />
       : <section className="panel"><p className="muted">暂无 Excel 周计划。管理员启用资源池后，各组可在这里填写需求。</p></section>}
   </div>;
 }
 
-function Plan({ s, p, busy, run, onDirty }: { s: PublicState; p: WeeklyPlan; busy: boolean; run: Run; onDirty: (value: boolean) => void }) {
+export function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: PublicState; p: WeeklyPlan; busy: boolean; run: Run; onDirty: (value: boolean) => void }) {
   const w = p.v3!, admin = s.actor.role === "admin", active = !w.published && p.endAt! > s.now;
   const contact = s.actor.role === "contact";
   const collecting = active && p.status === "collecting", drafting = active && p.status === "draft";
@@ -390,7 +390,7 @@ function DraftPreview({ s, p, candidate, busy, dismiss, save }: { s: PublicState
 type Host = { id: string; name: string; state: "pending" | "success" | "failed" | "unconfigured"; updatedAt?: string };
 const hostLabels = { pending: "待同步", success: "成功", failed: "失败", unconfigured: "未接入" };
 
-function SyncProgress({ p, demo }: { p: WeeklyPlan; demo?: boolean }) {
+export function SyncProgress({ p, demo }: { p: WeeklyPlan; demo?: boolean }) {
   const [hosts, setHosts] = useState<Host[]>([]), [error, setError] = useState("");
   const count = p.v3!.published!.hosts.length;
   useEffect(() => {

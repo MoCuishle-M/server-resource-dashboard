@@ -257,7 +257,7 @@ export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyP
   return {
     weeklyDemands: visible.map(d => own(d.id) ? d : { ...d, applicantId: "", reason: "", timeNote: "", shareNote: "", shareWithDemandIds: [], lines: d.lines.map(l => ({ ...l, preferredResourceIds: [] })) }),
     weeklyPlans: plans.map(p => ({ ...p,
-      ...(p.v3 ? { v3: publicWeeklyExcel(p.v3, actor) } : {}),
+      ...(p.v3 ? { v3: publicWeeklyExcel(p.v3, actor, hidden) } : {}),
       ...(p.v2 ? { v2: visibleWorkspace(p, hidden, contact, actor.groupId) } : {}),
       resourceIds: p.resourceIds?.filter(id => !hidden.has(id)),
       clearedResourceIds: p.clearedResourceIds?.filter(id => !hidden.has(id)),

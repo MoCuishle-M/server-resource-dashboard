@@ -2,6 +2,8 @@ import type { Actor, Booking, Resource, State, UsageRequest, WeeklyPlan, WeeklyS
 import type { TimelineRange } from "./schedule";
 import { overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
 import { blueA5, meetsRackRequirement, overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { intakePoolOf } from "./weekly-intake";
+import { weeklyMultiOverrides } from "./priority";
 
 export type ScheduleMove = { bookingId: string; resourceId: string };
 type AffectedInterval = Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt">;
@@ -80,6 +82,13 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
     destinations.set(booking.id, target.id);
     if (request.weeklyPlanId) {
       const plan = s.weeklyPlans.find(p => p.id === request.weeklyPlanId);
+      if (plan?.v3?.workflow === "intake" && booking.weeklyUse === "multi") {
+        const id = intakePoolOf(source), pool = id && plan.v3.pools[id];
+        if (!pool || intakePoolOf(target) !== id || !pool.multiResourceIds?.includes(target.id)
+          || pool.cards[target.id] < pool.cards[source.id])
+          return rejected(`${target.ip} 须在本周参与的同一多机资源池内，且可用卡数不能减少。`);
+        continue;
+      }
       const section = plan?.v2?.sections.multi;
       const snapshot = section?.published;
       const slot = snapshot?.slots.find(slot => slot.startAt === booking.startAt && slot.endAt === booking.endAt);
@@ -208,9 +217,15 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
   for (const id of conflictChecks) {
     const b = bookings.get(id)!;
     const resource = resources.get(b.resourceId)!;
-    const overlapsBooking = scheduled.find(other => other.id !== id && other.resourceId === b.resourceId && overlaps(b, other)
-      && (resource.sharingMode !== "shared" || other.priority !== b.priority
-        || requests.get(b.requestId)?.weeklySection === "multi" || requests.get(other.requestId)?.weeklySection === "multi"));
+    const overlapsBooking = scheduled.find(other => {
+      if (other.id === id || other.resourceId !== b.resourceId || !overlaps(b, other)) return false;
+      if (weeklyMultiOverrides(b, other)) return false;
+      const left = requests.get(b.requestId), right = requests.get(other.requestId);
+      if (other.priority !== b.priority || left?.weeklySection === "multi" || right?.weeklySection === "multi") return true;
+      if (b.sharedRoutine || other.sharedRoutine)
+        return !(b.sharedRoutine && other.sharedRoutine && left?.weeklyPlanId && left.weeklyPlanId === right?.weeklyPlanId);
+      return resource.sharingMode !== "shared";
+    });
     if (overlapsBooking) conflicts.push(`${resource.ip}：「${b.purpose}」与「${overlapsBooking.purpose}」重叠。`);
   }
   return { bookings: [...bookings.values()], requests: [...requests.values()], affectedBookingIds, routineChanges, priorityReplacements,
