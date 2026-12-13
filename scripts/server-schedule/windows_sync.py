@@ -85,12 +85,15 @@ def segments(bookings, blocks, status, shared):
     slots = []
     for start, end in zip(boundaries, boundaries[1:]):
         blocked = sorted({kind for first, last, kind in blocks if first <= start < last})
-        active = [(rank, name, multi) for first, last, rank, name, multi in bookings if first <= start < last]
+        active = [(rank, name, multi, shared_routine)
+                  for first, last, rank, name, multi, shared_routine in bookings if first <= start < last]
         if blocked:
             details = [[], [], "、".join(blocked)]
         elif status == "available" and active:
             rank = max(item[0] for item in active)
-            effective = [(name, multi) for priority, name, multi in active if not shared or priority == rank]
+            # Like the website, apply priority to week-only sharing even on an exclusive server.
+            effective = [(name, multi) for priority, name, multi, shared_routine in active
+                         if not (shared or shared_routine) or priority == rank]
             details = [sorted({name for name, _ in effective}), sorted({name for name, multi in effective if multi}), ""]
         else:
             continue
@@ -126,7 +129,7 @@ def project(state, targets):
             # Legacy schedules show high and urgent bookings on the multi-machine timeline.
             multi = section == "multi" if section in ("day", "multi") else booking["priority"] != "normal"
             bookings.append((epoch(booking["startAt"]), epoch(booking["endAt"]), PRIORITY[booking["priority"]],
-                             groups.get(booking["groupId"]) or "未公开使用组", multi))
+                             groups.get(booking["groupId"]) or "未公开使用组", multi, booking.get("sharedRoutine", False)))
         blocks = [(epoch(block["startAt"]), epoch(block["endAt"]), BLOCK[block["kind"]])
                   for block in resource.get("timeBlocks", []) if block["status"] == "active"]
         status = resource["status"]

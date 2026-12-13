@@ -6,6 +6,7 @@ import { loadState, saveState } from "../lib/repository";
 import { demoAdmin, demoContact } from "../lib/demo";
 import { activeBookings, approvalConflicts, mutate, serializePublic } from "../lib/domain";
 import { bookingAvailability, requestPriorityPreview } from "../lib/priority";
+import { serverScheduleProjection } from "../lib/server-schedule-sync";
 import { meetingDemo } from "../lib/meeting-demo";
 import {
   canStartMeeting,
@@ -435,8 +436,22 @@ test("a week-only share survives multi relocation without opening the resource t
   assert.equal(approvalConflicts(restored, extra).length, 2);
   assert.equal(requestPriorityPreview(resource, peers, extra, "normal")!.blocking.length, 2);
   resource.sharingMode = "exclusive";
-  peers[0].priority = "high";
-  assert.deepEqual(activeBookings(restored, moving.startAt).filter(b => b.resourceId === id), [peers[0]]);
+  const promoted = mutate(restored, demoAdmin, {
+    type: "request.changePriority",
+    id: peers[0].requestId,
+    resourceIds: [id],
+    priority: "high",
+    note: "验证按周共用的高优排期",
+    confirm: true,
+  }, moving.startAt);
+  assert.deepEqual(activeBookings(promoted, moving.startAt).filter(b => b.resourceId === id).map(b => b.groupId), [peers[0].groupId]);
+  const bridge = serverScheduleProjection(promoted, [id], moving.startAt);
+  assert.equal(bridge.resources[0].sharingMode, "exclusive");
+  const overlap = bridge.bookings.filter(b => b.startAt <= moving.startAt && b.endAt > moving.startAt);
+  assert.deepEqual(overlap.map(b => [b.groupId, b.priority, b.sharedRoutine]).sort(), [
+    [peers[0].groupId, "high", true],
+    [peers[1].groupId, "normal", true],
+  ].sort());
 });
 
 test("a group can opt into sharing another manual pick without stealing it or adding a third owner", () => {

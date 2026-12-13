@@ -18,6 +18,49 @@ spec.loader.exec_module(sync)
 
 
 class ServerScheduleTests(unittest.TestCase):
+    def test_overlap_uses_weekly_sharing_and_priority(self):
+        ip = "192.0.2.5"
+        targets = {ip: {"id": "r1", "site_ip": ip}}
+        resource = {"id": "r1", "ip": ip, "deleted": False, "status": "available"}
+        common = {"requestId": "routine", "resourceId": "r1", "status": "scheduled"}
+        first = "2030-01-07T13:00:00.000Z"
+        middle = "2030-01-07T14:00:00.000Z"
+        final = "2030-01-07T15:00:00.000Z"
+        end = "2030-01-07T16:00:00.000Z"
+        both = sorted(["甲组", "乙组"])
+        for mode, weekly_share, promoted_groups in (
+            ("exclusive", True, ["乙组"]),
+            ("shared", False, ["乙组"]),
+            ("exclusive", False, both),
+        ):
+            with self.subTest(mode=mode, weekly_share=weekly_share):
+                shared_flag = {"sharedRoutine": True} if weekly_share else {}
+                state = {
+                    "requests": [{"id": "routine", "weeklySection": "day"}],
+                    "groups": [{"id": "g1", "name": "甲组"}, {"id": "g2", "name": "乙组"}],
+                    "resources": [{**resource, "sharingMode": mode}],
+                    "bookings": [
+                        {**common, **shared_flag, "groupId": "g1", "priority": "normal",
+                         "startAt": first, "endAt": end},
+                        *[{**common, **shared_flag, "groupId": "g2", "priority": priority,
+                           "startAt": start, "endAt": stop}
+                          for start, stop, priority in (
+                              (first, middle, "normal"),
+                              (middle, final, "high"),
+                              (final, end, "normal"),
+                          )],
+                    ],
+                }
+                if promoted_groups == both:
+                    expected = [[sync.epoch(first), sync.epoch(end), both, [], ""]]
+                else:
+                    expected = [
+                        [sync.epoch(first), sync.epoch(middle), both, [], ""],
+                        [sync.epoch(middle), sync.epoch(final), promoted_groups, [], ""],
+                        [sync.epoch(final), sync.epoch(end), both, [], ""],
+                    ]
+                self.assertEqual(sync.project(state, targets)[ip]["slots"], expected)
+
     @unittest.skipUnless(shutil.which("curl"), "requires curl for loopback HTTP verification")
     def test_sync_token_and_json_round_trip_through_curl(self):
         token = "local_test_token_" + "z" * 32
