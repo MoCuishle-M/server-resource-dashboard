@@ -82,10 +82,6 @@ import { bookingAvailability, displayBookings } from "@/lib/priority";
 import RequestAssignmentForm from "./request-assignment-form";
 import RequestPriorityForm from "./request-priority-form";
 import RequestExtensionForm from "./request-extension-form";
-import WeeklyPlanning from "./weekly-workspace";
-import WeeklyExcelWorkspace from "./weekly-excel-workspace";
-import WeeklyAllocation from "./weekly-allocation";
-import type { WeeklySectionName } from "@/lib/types";
 import WeeklyMeeting from "./weekly-meeting";
 import { meetingDemo } from "@/lib/meeting-demo";
 import { extensionResourceIds } from "@/lib/request-extension";
@@ -288,8 +284,6 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     [toast, setToast] = useState<OperationNotice | null>(null);
   const s = stored && demo ? { ...serializePublic(stored, stored.actor, stored.now, stored.adminConfigured), demo: true } : stored;
   const [weeklyDirty, setWeeklyDirty] = useState(false);
-  const [weeklyView, setWeeklyView] = useState<"meeting" | "excel" | "legacy" | "legacy-allocation">("meeting");
-  const [weeklyContext, setWeeklyContext] = useState<{ planId?: string; section: WeeklySectionName }>({ section: "day" });
   const [scheduleRange, setScheduleRange] = useState<TimelineRange>();
   const [search, setSearch] = useState(""),
     [typeFilter, setTypeFilter] = useState<string[] | null>(null),
@@ -1078,7 +1072,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
           </div>
         </div>
         <main>
-          <div className={`page-heading${view === "weekly" && weeklyView === "meeting" ? " compact-allocation-heading" : ""}`}>
+          <div className={`page-heading${view === "weekly" ? " compact-allocation-heading" : ""}`}>
             <div>
               <div className="eyebrow">SERVER RESOURCE MANAGEMENT</div>
               <h1>
@@ -1132,34 +1126,14 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 </section>}
                 {view === "settings" && admin && <AdminSettings state={s} busy={busy} onAction={run} />}
                 {view === "npu-usage" && showNpuUsage && <NpuUsage state={s} demo={demo} />}
-                {view === "weekly" && canApply && <div className="weekly-table-tabs" aria-label="周排期方式">
-                  <button className={weeklyView === "meeting" ? "active" : ""} aria-pressed={weeklyView === "meeting"} disabled={busy || weeklyDirty} onClick={() => setWeeklyView("meeting")}>周会排期</button>
-                  <button className={weeklyView !== "meeting" ? "active" : ""} aria-pressed={weeklyView !== "meeting"} disabled={busy || weeklyDirty} onClick={() => setWeeklyView("excel")}>Excel 排期</button>
-                </div>}
-                {view === "weekly" && canApply && weeklyView === "meeting" && <WeeklyMeeting key={actor.userId} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} />}
+                {view === "weekly" && canApply && (
+                  <WeeklyMeeting key={`${actor.userId}/${actor.role}/${actor.groupId}`} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} />
+                )}
                 {view === "weekly" && !canApply && (
                   <section className="panel workspace-hub">
                     <div><h2>组接口人认证</h2><p>认证通过后，可查看周排期，并在收集期间填写和编辑本组诉求。</p></div>
                     <button className="button" onClick={() => setModal("identity")}>查看认证状态</button>
                   </section>
-                )}
-                {view === "weekly" && canApply && weeklyView === "excel" && (
-                  <WeeklyExcelWorkspace key={`${actor.role}/${actor.groupId}`} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} onHistory={() => setWeeklyView("legacy")} />
-                )}
-                {view === "weekly" && canApply && weeklyView === "legacy" && <>
-                  <button className="button" disabled={weeklyDirty} onClick={() => setWeeklyView("excel")}>返回 Excel 周计划</button>
-                  <WeeklyPlanning state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} historyOnly {...weeklyContext}
-                    onSelect={(planId, section) => setWeeklyContext({ planId, section })}
-                    onOpenAllocation={(planId, section) => { setWeeklyContext({ planId, section }); setWeeklyView("legacy-allocation"); }} />
-                </>}
-                {view === "weekly" && canApply && weeklyView === "legacy-allocation" && (
-                  <WeeklyAllocation state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} {...weeklyContext}
-                    onSelect={(planId, section) => setWeeklyContext({ planId, section })}
-                    onBack={(planId, section) => {
-                      if (weeklyDirty && !window.confirm("返回周计划将放弃尚未保存的表格修改，是否继续？")) return;
-                      setWeeklyContext({ planId, section });
-                      setWeeklyView("legacy");
-                    }} />
                 )}
                 {view === "overview" && (
                   <>

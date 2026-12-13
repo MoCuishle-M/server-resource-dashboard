@@ -7,6 +7,8 @@ import { demoAdmin, demoContact } from "../lib/demo";
 import { mutate, serializePublic } from "../lib/domain";
 import { meetingDemo } from "../lib/meeting-demo";
 import {
+  canStartMeeting,
+  isCoordinatingWeek,
   meetingMulti,
   meetingRoutine,
   meetingBounds,
@@ -47,6 +49,76 @@ const reassign = (s: State, requestId: string, groupId: string) =>
     },
     now,
   );
+
+function emptyExcelWeek() {
+  const s = meetingDemo(now);
+  s.weeklyPlans = [];
+  return mutate(s, demoAdmin, { type: "weekly.v3.create", weekStart: "2026-12-14" }, now);
+}
+
+test("an admin can open an empty Excel week in place, with the same three stages as a new meeting", () => {
+  const s = emptyExcelWeek();
+  const p = current(s);
+  const config = {
+    editRevision: s.revision,
+    weekStart: p.weekStart,
+    groups: ["g1"],
+    resourceIds: ["server-02-0", "server-12-0"],
+    reservedRacks: ["12"],
+  };
+  assert.ok(isCoordinatingWeek(p, now) && canStartMeeting(s, p, now));
+  assert.throws(() => mutate(s, demoAdmin, { type: "weekly.meeting.create", ...config }, now), { status: 409 });
+  assert.throws(() => act(s, "start", config, demoContact), { status: 403 });
+  assert.throws(() => act(s, "start", { ...config, editRevision: s.revision - 1 }), { status: 409 });
+  assert.throws(() => act(s, "start", { ...config, planId: "different" }), { status: 409 });
+  const opened = act(s, "start", config);
+  assert.equal(opened.weeklyPlans.length, 1);
+  assert.equal(current(opened).id, p.id);
+  assert.equal(current(opened).createdAt, p.createdAt);
+  assert.equal(current(opened).v3, undefined);
+  assert.ok(ws(opened).meeting);
+  assert.equal(ws(opened).startAt, meetingBounds(p.weekStart).startAt);
+  assert.equal(current(opened).endAt, meetingBounds(p.weekStart).endAt);
+  assert.equal(ws(opened).slots.length, 23);
+  assert.equal(meetingStage(multi(opened), "multi"), "collecting");
+  assert.equal(opened.bookings.length, 0);
+  const submitted = act(opened, "save", { section: "day", items: [{ groupId: "g1", title: "验证", desired: 1 }] }, demoContact);
+  assert.equal(ws(submitted).sections.day.demands.length, 1);
+  assert.throws(() => act(submitted, "start", { ...config, editRevision: submitted.revision }), { status: 409 });
+});
+
+test("a configured, filled, drafted, published or expired week cannot be replaced", () => {
+  const s = emptyExcelWeek();
+  const p = current(s);
+  for (const patch of [
+    { pools: { "blue-a5": { regularRack: "12", flexibleRacks: [], cards: {}, extraWindows: [] } } },
+    { demands: [{ id: "other", poolId: "blue-a5", groupId: "g2", kind: "day", quantity: 2, purpose: "验证", user: "", timing: "" }] },
+    { draft: { id: "draft", inputVersion: 1, rows: [], decisions: {} } },
+    { published: { draftId: "draft", publishedAt: now, hosts: [] } },
+  ] as const) {
+    const copy = structuredClone(s);
+    Object.assign(current(copy).v3!, patch);
+    assert.throws(() => act(copy, "start", { weekStart: p.weekStart, editRevision: s.revision }), { status: 409 });
+    assert.deepEqual(current(copy).v3, { ...p.v3, ...patch });
+  }
+  assert.equal(isCoordinatingWeek(p, p.endAt!), false);
+  assert.equal(canStartMeeting(s, p, meetingBounds(p.weekStart).endAt), false);
+});
+
+test("only fully published meetings leave the picker, without losing bookings or prior routine owners", () => {
+  const s = meetingDemo(now);
+  const [one, two] = multi(s).demands;
+  multi(s).demands = [one, two];
+  const routine = day(s);
+  const partial = publish(routine, [one.id]);
+  const done = publish(partial, [two.id]);
+  for (const state of [s, routine, partial, publish(s, [one.id, two.id])]) {
+    assert.equal(isCoordinatingWeek(current(state), now), true);
+  }
+  assert.equal(isCoordinatingWeek(current(done), now), false);
+  assert.ok(done.bookings.some((b) => b.status === "scheduled"));
+  assert.ok(priorRoutine(done, "2026-12-21").length > 0);
+});
 
 test("Beijing week contains seven lunches, Sunday morning stays continuous with no overlap", () => {
   const slots = meetingSlots("2026-12-14"),

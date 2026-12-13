@@ -4,7 +4,7 @@ import { Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
-import { consecutive, duration, meetingGroups, meetingBounds, machineLabel, rackOf } from "@/lib/weekly-meeting";
+import { consecutive, duration, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, rackOf } from "@/lib/weekly-meeting";
 import type { Action, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 
 export type Run = (a: Action, msg?: string) => Promise<boolean>;
@@ -74,6 +74,7 @@ export function Setup({
   s,
   week,
   plan,
+  openWeek,
   close,
   save,
   busy,
@@ -81,12 +82,13 @@ export function Setup({
   s: PublicState;
   week: string;
   plan?: WeeklyPlan;
+  openWeek: (date: string) => void;
   close: () => void;
   save: (a: Action) => Promise<void>;
   busy: boolean;
 }) {
   const prev =
-    plan ??
+    (plan?.v2 ? plan : undefined) ??
     s.weeklyPlans
       .filter((p) => p.weekStart < week && p.v2?.meeting)
       .sort((a, b) => b.weekStart.localeCompare(a.weekStart))[0];
@@ -94,6 +96,8 @@ export function Setup({
   const pool = s.resources.filter(blueA5);
   const racks = Array.from(new Set(pool.map(rackOf))).sort();
   const [date, setDate] = useState(week);
+  const existing = !plan && s.weeklyPlans.find((p) => p.weekStart === date);
+  const canOpen = existing && isCoordinatingWeek(existing, s.now);
   const [selected, setSelected] = useState(
     racks.filter((id) =>
       !prev ? ["02", "09", "11", "12"].includes(id) : pool.some((r) => rackOf(r) === id && prev.resourceIds?.includes(r.id)),
@@ -111,13 +115,51 @@ export function Setup({
   const [checked, setChecked] = useState(prev?.resourceIds ?? pool.filter((r) => r.status === "available").map((r) => r.id));
   const routineIds = resources.filter((r) => checked.includes(r.id) && r.status === "available").map((r) => r.id);
   const range = plan?.v2 ? { startAt: plan.v2.startAt, endAt: plan.endAt! } : date && meetingBounds(date);
+  const dateField = (
+    <div className="wm-line">
+      <label>
+        周一　
+        <input
+          type="date"
+          aria-label="周一日期"
+          required
+          value={date}
+          disabled={!!plan}
+          step={7}
+          min="2020-01-06"
+          onChange={(e) => setDate(e.target.value)}
+        />
+      </label>
+      {!existing && range && (
+        <span>
+          {chinaStamp(range.startAt).slice(11)} 至 {chinaStamp(range.endAt).replaceAll("-", "/")}
+        </span>
+      )}
+    </div>
+  );
+  if (existing) {
+    const message = canOpen ? "该周已有计划。"
+      : existing.status === "published" ? "该周已发布，请到「使用排期」查看。"
+      : existing.endAt && existing.endAt <= s.now ? "该周已结束。"
+      : "该周已有历史计划。";
+    return (
+      <Dialog title="新建周计划" close={close}>
+        {dateField}
+        <p role="status">{message}</p>
+        <footer className="modal-footer">
+          <button className="button" onClick={close}>取消</button>
+          {canOpen && <button className="button primary" disabled={busy} onClick={() => openWeek(date)}>打开已有计划</button>}
+        </footer>
+      </Dialog>
+    );
+  }
   return (
     <Dialog title={plan ? "分配范围" : "新建周计划"} close={close}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void save({
-            type: plan ? "weekly.meeting.config" : "weekly.meeting.create",
+            type: plan?.v3 ? "weekly.meeting.start" : plan ? "weekly.meeting.config" : "weekly.meeting.create",
             planId: plan?.id,
             editRevision,
             section: "multi",
@@ -128,26 +170,7 @@ export function Setup({
           });
         }}
       >
-        <div className="wm-line">
-          <label>
-            周一　
-            <input
-              type="date"
-              aria-label="周一日期"
-              required
-              value={date}
-              disabled={!!plan}
-              step={7}
-              min="2020-01-06"
-              onChange={(e) => setDate(e.target.value)}
-            />
-          </label>
-          {range && (
-            <span>
-              {chinaStamp(range.startAt).slice(11)} 至 {chinaStamp(range.endAt).replaceAll("-", "/")}
-            </span>
-          )}
-        </div>
+        {dateField}
         <div className="wm-line">
           <strong>白天常态分配</strong>
           <span>
@@ -233,7 +256,7 @@ export function Setup({
             取消
           </button>
           <button className="button primary" disabled={busy || !groups.length || !routineIds.length}>
-            {plan ? "保存范围" : "开始收集"}
+            {plan?.v2 ? "保存范围" : "开始收集"}
           </button>
         </footer>
       </form>

@@ -416,7 +416,7 @@ export function mutate(
   }
   if (action.type.startsWith("weekly.")) {
     if (action.type.startsWith("weekly.v3.")) applyWeeklyExcelAction(s, actor, action, now, { fail, audit });
-    else if (action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("请使用 Excel 周计划流程", 409);
+    else if (action.type !== "weekly.meeting.start" && action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("该周的排期方式已更新，请重新打开计划", 409);
     else if (action.type.startsWith("weekly.v2.")) applyWorkspaceAction(s, actor, action, now, { fail, audit });
     else if (action.type.startsWith("weekly.table.")) applyWeeklyTableAction(s, actor, action, now, { fail, audit });
     else applyWeeklyAction(s, actor, action, now, { fail, audit });

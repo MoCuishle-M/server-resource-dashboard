@@ -1,7 +1,6 @@
 "use client";
 
 import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactElement } from "react";
-import { calendarRange, shiftDate } from "@/lib/schedule";
 import { chinaStamp } from "@/lib/weekly-workspace";
 import {
   currentWeeklyWindowRules, inferredWeeklyCards, previousWeeklyRegular, rackKey, rackName, validateWeeklyExcel, weeklyBlockers, weeklyDayCapacity, weeklyDayShareCount,
@@ -24,43 +23,7 @@ function Field({ label, children }: { label: string; children: ReactElement<{ id
   return <div className="field weekly-excel-field"><label htmlFor={id}>{label}</label>{cloneElement(children, { id })}</div>;
 }
 
-export default function WeeklyExcelWorkspace({ state: s, busy, onAction: run, onDirty, onHistory }: {
-  state: PublicState; busy: boolean; onAction: Run; onDirty: (value: boolean) => void; onHistory: () => void;
-}) {
-  const plans = s.weeklyPlans.filter(p => p.v3).sort((a, b) => b.weekStart.localeCompare(a.weekStart));
-  const admin = s.actor.role === "admin";
-  const [selection, select] = useState(() => admin ? "" : (plans.find(p =>
-    p.status === "collecting" && !p.v3?.published && p.endAt! > s.now && weeklyPoolIds.some(id => p.v3?.pools[id])) ?? plans[0])?.id ?? "");
-  const [dirty, setDirty] = useState(false);
-  const p = plans.find(p => p.id === selection || p.weekStart === selection) ?? plans[0];
-  let monday = china(calendarRange(china(s.now).slice(0, 10), "week").startAt).slice(0, 10);
-  while (s.weeklyPlans.some(p => p.weekStart === monday)) monday = shiftDate(monday, 7);
-  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
-
-  return <div className="weekly-workspace weekly-excel">
-    <section className="panel workspace-hub">
-      <div><h2>周需求与 Excel 排期</h2><p>{admin ? "填写诉求、协商和导出，在 Excel 编排后回传核对。" : "查看开放时段和本组排期，在收集期间填写或修改本组诉求。"}</p></div>
-      <div className="weekly-actions">
-        {!!plans.length && <Field label="排期周"><select value={p?.id} onChange={e => {
-          if (!dirty || window.confirm("切换计划将放弃未保存的输入，是否继续？")) { setDirty(false); select(e.target.value); }
-        }}>{plans.map(p => <option key={p.id} value={p.id}>{p.weekStart} 周{p.v3?.published ? " · 已发布" : ""}</option>)}</select></Field>}
-        {s.weeklyPlans.some(p => p.v2) && <button className="button" disabled={dirty} onClick={onHistory}>旧版周计划</button>}
-      </div>
-    </section>
-    {admin && <form className="panel weekly-excel-create" onSubmit={async e => {
-      e.preventDefault();
-      const weekStart = field(new FormData(e.currentTarget), "weekStart");
-      if (await run({ type: "weekly.v3.create", weekStart }, "周计划已创建")) select(weekStart);
-    }}>
-      <Field label="新计划起始日期（周一）"><input type="date" name="weekStart" required defaultValue={monday} key={monday} /></Field>
-      <button className="button primary" disabled={busy || dirty}>创建周计划</button>
-    </form>}
-    {p ? <Plan key={p.id} s={s} p={p} busy={busy} run={run} onDirty={setDirty} />
-      : <section className="panel"><p className="muted">暂无 Excel 周计划。管理员启用资源池后，各组可在这里填写需求。</p></section>}
-  </div>;
-}
-
-function Plan({ s, p, busy, run, onDirty }: { s: PublicState; p: WeeklyPlan; busy: boolean; run: Run; onDirty: (value: boolean) => void }) {
+export default function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: PublicState; p: WeeklyPlan; busy: boolean; run: Run; onDirty: (value: boolean) => void }) {
   const w = p.v3!, admin = s.actor.role === "admin", active = !w.published && p.endAt! > s.now;
   const contact = s.actor.role === "contact";
   const collecting = active && p.status === "collecting", drafting = active && p.status === "draft";
@@ -111,7 +74,6 @@ function Plan({ s, p, busy, run, onDirty }: { s: PublicState; p: WeeklyPlan; bus
       {weeklyWindowRules(p) >= 3
         ? <p>常态分配在 {china(range.startAt)} 交接。本周一 12:00–14:00 的多机时段归本周。</p>
         : <p>本周 {china(range.startAt)} 接手，周一 09:00–14:00 执行上一周安排。</p>}
-      {admin && w.published && <SyncProgress p={p} demo={s.demo} />}
     </section>
 
     {admin && collecting && <details className="panel weekly-excel-pool" open={!enabled.length || undefined}>
@@ -390,7 +352,7 @@ function DraftPreview({ s, p, candidate, busy, dismiss, save }: { s: PublicState
 type Host = { id: string; name: string; state: "pending" | "success" | "failed" | "unconfigured"; updatedAt?: string };
 const hostLabels = { pending: "待同步", success: "成功", failed: "失败", unconfigured: "未接入" };
 
-function SyncProgress({ p, demo }: { p: WeeklyPlan; demo?: boolean }) {
+export function SyncProgress({ p, demo }: { p: WeeklyPlan; demo?: boolean }) {
   const [hosts, setHosts] = useState<Host[]>([]), [error, setError] = useState("");
   const count = p.v3!.published!.hosts.length;
   useEffect(() => {

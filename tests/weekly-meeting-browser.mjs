@@ -1,3 +1,4 @@
+import { build } from "esbuild";
 import { chromium, expect } from "playwright/test";
 const base = process.env.BASE_URL || "http://127.0.0.1:5173";
 const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome" });
@@ -11,6 +12,12 @@ try {
   const modal = page.getByRole("dialog");
   const current = page.locator(".wm-progress [aria-current=step]");
   const progress = page.locator(".wm-progress b");
+  const picker = page.getByRole("combobox", { name: "排期周", exact: true });
+  const expectSingleEntry = async () => {
+    await expect(picker).toHaveCount(1);
+    await expect(btn(/^(周会排期|Excel 排期|旧版周计划)$/)).toHaveCount(0);
+    await expect(page.locator(".workflow-steps")).toHaveCount(0);
+  };
   await page.goto(base + "/demo?meeting");
   await expect(page.locator(".wm-routine")).toBeVisible();
   await expect(current).toHaveText("1填写中");
@@ -193,12 +200,23 @@ try {
   await expect(page.locator(".wm-main")).toContainText("常占机器：12柜，共8台");
   await expect(progress).toHaveText("已发布");
   await expect(current).toHaveText("完成");
-  await btn("使用排期").click();
+  await expectSingleEntry();
+  await btn("多机任务").click();
+  await btn("核对发布 · 9").click();
+  await btn("确认发布").click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.locator(".wm-top")).toContainText("暂无待协调的周计划");
   const week = await page.evaluate(() => {
     const d = new Date(Date.now() + 28800000);
     d.setUTCDate(d.getUTCDate() + 7 - ((d.getUTCDay() + 6) % 7));
     return d.toISOString().slice(0, 10);
   });
+  await btn("新建周计划").click();
+  await modal.getByLabel("周一日期").fill(week);
+  await expect(modal).toContainText("该周已发布");
+  await expect(btn(/打开已有计划|开始收集/)).toHaveCount(0);
+  await btn("取消").click();
+  await btn("使用排期").click();
   await page.getByLabel("排期日期").fill(week);
   await expect(page.locator(".timeline-booking").first()).toBeVisible();
   await expect(page.locator(".timeline-booking").filter({ hasText: "强化训练" }).first()).toBeVisible();
@@ -353,6 +371,74 @@ try {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(errors).toEqual([]);
   console.log("PASS: contact entry and edit without employee ID, operator privacy, visitor, narrow display");
+
+  // Reproduce the production combination: an expired five-step plan and a reserved, empty Excel week.
+  const bundled = await build({
+    stdin: {
+      contents: 'export { demoAdmin, demoContact } from "./lib/demo"; export { meetingDemo } from "./lib/meeting-demo"; export { mutate, serializePublic } from "./lib/domain";',
+      resolveDir: process.cwd(),
+    },
+    bundle: true, platform: "node", format: "esm", write: false,
+  });
+  const { demoAdmin, demoContact, meetingDemo, mutate, serializePublic } = await import(
+    `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
+  );
+  const now = "2026-12-13T04:00:00.000Z";
+  let actor = demoAdmin;
+  let state = meetingDemo(now);
+  state.weeklyPlans = [];
+  state = mutate(state, actor, { type: "weekly.v2.create", weekStart: "2026-11-09" }, "2026-11-08T04:00:00.000Z");
+  state = mutate(state, actor, { type: "weekly.v3.create", weekStart: "2026-12-14" }, now);
+  const id = state.weeklyPlans[1].id;
+  const response = () => ({ json: serializePublic(state, actor, now, true) });
+  await page.route("**/api/state", (route) => route.fulfill(response()));
+  await page.route("**/api/npu-live/fleet", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/action", (route) => {
+    state = mutate(state, actor, route.request().postDataJSON(), now);
+    return route.fulfill(response());
+  });
+  await page.setViewportSize({ width: 1354, height: 1253 });
+  const openWeekly = async () => {
+    await page.goto(base);
+    await btn("每周需求与排期").click();
+    await expectSingleEntry();
+    await expect(picker.locator("option")).toHaveText(["2026-12-14 周"]);
+  };
+  await openWeekly();
+  await btn("新建周计划").click();
+  await expect(modal.getByLabel("周一日期")).toHaveValue("2026-12-21");
+  await modal.getByLabel("周一日期").fill("2026-12-14");
+  await btn("打开已有计划").click();
+  await expect(modal).toHaveCount(0);
+  await btn("设置分配范围").click();
+  await expect(modal.getByLabel("周一日期")).toBeDisabled();
+  await expect(modal).toContainText("12:00 至 2026/12/21 12:00");
+  await btn("开始收集").click();
+  await expect(current).toHaveText("1填写中");
+  await expect(page.locator(".wm-progress li")).toHaveCount(3);
+  expect(state.weeklyPlans).toHaveLength(2);
+  expect(state.weeklyPlans[1].id).toBe(id);
+  actor = demoContact;
+  await openWeekly();
+  await expect(btn("新建周计划")).toHaveCount(0);
+  await btn("填写本组需求").click();
+  await modal.getByLabel("本周需求").fill("本组常态需求");
+  await btn("保存需求").click();
+  await expect(page.locator(".wm-own")).toContainText("本组常态需求");
+  await btn("多机任务").click();
+  await expect(btn("填写需求")).toBeVisible();
+  await expect(page.locator(".wm-slot")).toHaveCount(23);
+  actor = demoAdmin;
+  await openWeekly();
+  await expect(page.locator(".wm-routine")).toContainText("本组常态需求");
+  await btn("新建周计划").click();
+  await btn("开始收集").click();
+  await expect(picker).toHaveValue("2026-12-21");
+  await expect(page.locator(".wm-routine")).not.toContainText("本组常态需求");
+  await picker.selectOption("2026-12-14");
+  await expect(page.locator(".wm-routine")).toContainText("本组常态需求");
+  expect(errors).toEqual([]);
+  console.log("PASS: one active week picker, reuse without duplicate, admin and contact three-stage flow");
 } finally {
   await browser.close();
 }

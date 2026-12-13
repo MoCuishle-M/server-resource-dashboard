@@ -2,6 +2,7 @@ import type { Action, Actor, State, WeeklyPlan, WeeklySectionName, WorkspaceDema
 import { calendarRange } from "./schedule";
 import { blueA5, chinaStamp } from "./weekly-workspace";
 import {
+  canStartMeeting,
   consecutive,
   meetingBounds,
   meetingGroups,
@@ -53,7 +54,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     if (!groups.length || groups.some((id) => !meetingGroups(s).some((g) => g.id === id))) fail("请选择参与组");
     return { resourceIds, groups, reservedRacks };
   }
-  if (a.type === "weekly.meeting.create") {
+  if (a.type === "weekly.meeting.create" || a.type === "weekly.meeting.start") {
     manage();
     const weekStart = text(a.weekStart, "周一日期", 10);
     if (
@@ -62,7 +63,11 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       chinaStamp(calendarRange(weekStart, "week").startAt).slice(0, 10) !== weekStart
     )
       fail("请选周一");
-    if (s.weeklyPlans.some((x) => x.weekStart === weekStart)) fail("该周已经创建", 409);
+    const existing = s.weeklyPlans.find((x) => x.weekStart === weekStart);
+    if (a.type === "weekly.meeting.start") {
+      if (!existing || existing.id !== a.planId || a.editRevision !== s.revision || !canStartMeeting(s, existing, now))
+        fail("该周已更新，请重新核对分配范围", 409);
+    } else if (existing) fail("该周已有计划，请打开已有计划", 409);
     const { startAt, endAt } = meetingBounds(weekStart);
     if (endAt <= now) fail("该周已结束");
     const { resourceIds, groups, reservedRacks } = config();
@@ -74,13 +79,13 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       confirmations: [],
     });
     const p: WeeklyPlan = {
-      id: crypto.randomUUID(),
+      id: existing?.id ?? crypto.randomUUID(),
       weekStart,
       endAt,
       resourceIds,
       layout: "table",
       status: "collecting",
-      createdAt: now,
+      createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       publishedAt: "",
       allocations: [],
@@ -99,8 +104,9 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
         sections: { day: fresh(), multi: fresh() },
       },
     };
-    s.weeklyPlans.push(p);
-    audit("创建周计划", "weekly", p.id, weekStart + " 周资源分配", null, p);
+    if (existing) s.weeklyPlans[s.weeklyPlans.indexOf(existing)] = p;
+    else s.weeklyPlans.push(p);
+    audit(existing ? "启用周会排期" : "创建周计划", "weekly", p.id, weekStart + " 周资源分配", existing ?? null, p);
     return;
   }
   const p = s.weeklyPlans.find((x) => x.id === a.planId);
