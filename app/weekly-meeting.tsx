@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { CalendarDays, Plus, SlidersHorizontal, Star, GripVertical, Check } from "lucide-react";
+import { CalendarDays, Plus, SlidersHorizontal, Star, GripVertical, Check, Columns3, List, ChevronRight } from "lucide-react";
 import type { PublicState, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 import { calendarRange, shiftDate } from "@/lib/schedule";
 import { chinaStamp } from "@/lib/weekly-workspace";
@@ -24,6 +24,7 @@ import {
   slotClock,
   slotDays,
   slotLabel,
+  taskTags,
   type Run,
 } from "./meeting-forms";
 import { Planner } from "./weekly-workspace";
@@ -220,11 +221,23 @@ function Progress({ stage, ended }: { stage: ReturnType<typeof meetingStage>; en
 
 function TaskDescription({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
-  const long = text.length > 80 || text.includes("\n");
+  const [clipped, setClipped] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = body.current;
+    if (expanded || !node) return;
+    const measure = () => setClipped(node.scrollHeight > node.clientHeight + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [text, expanded]);
   return (
     <div className="wm-description">
-      <div className={long && !expanded ? "wm-excerpt" : ""}>{text}</div>
-      {long && (
+      <div ref={body} className={expanded ? "" : "wm-excerpt"}>
+        {text}
+      </div>
+      {(clipped || expanded) && (
         <button type="button" className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? "收起" : "展开全文"}
         </button>
@@ -245,6 +258,8 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
+  const [listView, setListView] = useState(false);
+  const [tag, setTag] = useState("");
   const [inspection, inspect] = useState<{ slotId: string; taskId?: string }>();
   const dragSource = useRef("");
   const w = p.v2!,
@@ -337,7 +352,17 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         return { ...row, tasks: [...published, ...row.pending] };
       })
     : [];
-  const inspected = board.find((row) => row.slot.id === inspection?.slotId);
+  const bySlot = new Map(board.map((row) => [row.slot.id, row]));
+  const inspected = inspection && bySlot.get(inspection.slotId);
+  const groups = [...new Set([...w.participantGroupIds, ...result.totals.keys()])];
+  const matchesGroup = (d: WorkspaceDemand) =>
+    !filter || d.groupId === filter || result.live.get(d.id)?.some((b) => b.groupId === filter);
+  const groupTasks = multi ? sec.demands.filter(matchesGroup) : [];
+  // Filter only the reading list. Capacity, machine hours and publishing use the entire week.
+  const rows = groupTasks
+    .filter((d) => !tag || d.taskTags?.includes(tag))
+    .map((d) => ({ d, times: w.slots.filter((t) => d.slotIds.includes(t.id)) }))
+    .sort((a, b) => (a.times[0]?.startAt ?? "").localeCompare(b.times[0]?.startAt ?? ""));
   // Keep the list in submission order while priority changes re-sort the board.
   const comparison = inspected
     ? sec.demands
@@ -355,6 +380,168 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     >
       <Star size={17} fill={d.high ? "currentColor" : "none"} />
     </button>
+  );
+  const taskList = multi && (
+    <section className={listView ? "wm-list wm-reading" : "panel wm-list"}>
+      <div className="wm-board-head wm-filters">
+        {!listView && <strong>任务明细</strong>}
+        <div className="wm-tags" role="group" aria-label="按任务标签筛选">
+          {["", ...taskTags].map((t) => (
+            <button key={t} aria-pressed={t === tag} onClick={() => setTag(t)}>
+              {t || "全部"} <span>{t ? groupTasks.filter((d) => d.taskTags?.includes(t)).length : groupTasks.length}</span>
+            </button>
+          ))}
+        </div>
+        <select aria-label="筛选使用组" value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <option value="">全部使用组</option>
+          {groups.map((id) => (
+            <option key={id} value={id}>
+              {names(id)}
+            </option>
+          ))}
+        </select>
+        {(tag || filter) && (
+          <button
+            className="text-button"
+            onClick={() => {
+              setFilter("");
+              setTag("");
+            }}
+          >
+            清除筛选
+          </button>
+        )}
+        <span className="wm-push" role="status">
+          显示 {rows.length} / {sec.demands.length} 项
+        </span>
+      </div>
+      <div className="wm-scroll" key={filter + ":" + tag}>
+        <table>
+          <thead>
+            <tr>
+              <th>高优</th>
+              <th>使用组 / 任务</th>
+              <th>安排时段</th>
+              <th>申请 / 协商</th>
+              {canEdit && <th>操作</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ d, times }) => {
+              const counts = d.publishedAt
+                ? times.map((t) => publishedCount(d.id, t))
+                : [result.assignments.get(d.id)?.length ?? 0];
+              const minCount = Math.min(...counts),
+                maxCount = Math.max(0, ...counts);
+              const locked = !!d.publishedAt || !canEdit;
+              return (
+                <tr key={d.id}>
+                  <td>{priority(d)}</td>
+                  <td className="wm-task">
+                    <div className="wm-line">
+                      <strong>{publishedGroups(d) || names(d.groupId)}</strong>
+                      {d.taskTags?.map((t) => (
+                        <span key={t} className="wm-tag" data-tag={t}>
+                          {t}
+                        </span>
+                      ))}
+                      {d.operator?.name && <span className="wm-operator">使用人 {d.operator.name}</span>}
+                    </div>
+                    <TaskDescription text={d.title} />
+                  </td>
+                  <td className="wm-scheduled">
+                    {times.map((t) => {
+                      const tasks = bySlot.get(t.id)?.tasks;
+                      const label = slotLabel(t);
+                      if (!tasks || tasks.length < 2 || !tasks.includes(d)) return <div key={t.id}>{label}</div>;
+                      return (
+                        <button
+                          key={t.id}
+                          className="wm-compare-time"
+                          aria-haspopup="dialog"
+                          aria-label={"对比 " + label + " 全部 " + tasks.length + " 项任务"}
+                          title={"对比同一时段的 " + tasks.length + " 项任务"}
+                          onClick={() => inspect({ slotId: t.id, taskId: d.id })}
+                        >
+                          {label} <ChevronRight size={14} />
+                        </button>
+                      );
+                    })}
+                    <small>
+                      {duration(w.slots, d.slotIds)} 小时
+                      {d.requestedSlotIds?.join() !== d.slotIds.join() && d.requestedSlotIds
+                        ? " · 原选 " +
+                          w.slots
+                            .filter((t) => d.requestedSlotIds!.includes(t.id))
+                            .map(slotLabel)
+                            .join("、")
+                        : ""}
+                    </small>
+                  </td>
+                  <td className="wm-quantity">
+                    <div>
+                      <span>申请 </span>{d.desired} / <span>协商 </span>{d.negotiated ?? d.desired} 台
+                    </div>
+                    <small>
+                      {maxCount > 0 ? (
+                        <>
+                          <b className="wm-positive">{d.publishedAt ? "已发布" : "拟分配"}</b>
+                          <span> {minCount === maxCount ? maxCount : minCount + "–" + maxCount} 台</span>
+                        </>
+                      ) : (
+                        <span className="wm-error">
+                          {d.publishedAt ? "已释放" : times[0]?.startAt < s.now ? "时段已开始" : "待协调"}
+                        </span>
+                      )}
+                    </small>
+                  </td>
+                  {canEdit && (
+                    <td>
+                      {!locked && (
+                        <div className="wm-line">
+                          {negotiate && (
+                            <button className="text-button" disabled={busy} onClick={() => pickSlot(d)}>
+                              调整
+                            </button>
+                          )}
+                          {own(d) && (
+                            <>
+                              <button
+                                className="text-button"
+                                disabled={busy}
+                                onClick={() => setEdit({ kind: "edit", d })}
+                              >
+                                编辑
+                              </button>
+                              <button
+                                className="text-button"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (window.confirm("撤回「" + d.title + "」？")) void action("remove", { id: d.id });
+                                }}
+                              >
+                                撤回
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+            {!rows.length && (
+              <tr>
+                <td colSpan={canEdit ? 5 : 4} className="wm-empty">
+                  {sec.demands.length ? "没有符合筛选条件的任务" : "暂无多机任务"}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
   return (
     <>
@@ -465,14 +652,21 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         {multi ? (
           <>
             <div className="wm-board-head">
-              <strong>时段分布</strong>
-              <span>总需求 / 容量（台）</span>
+              <div className="wm-switch" role="group" aria-label="多机任务视图">
+                <button aria-pressed={!listView} onClick={() => setListView(false)}>
+                  <Columns3 size={15} />时段看板
+                </button>
+                <button aria-pressed={listView} onClick={() => setListView(true)}>
+                  <List size={16} />任务列表
+                </button>
+              </div>
+              {!listView && <span>总需求 / 容量（台）</span>}
               {issues.length > 0 && <b className="wm-error">{issues.length} 个时段超额</b>}
               <span className="wm-push">
                 已发布 {sec.demands.length - drafts.length}　拟分配 {ready.length}　待协调 {drafts.length - ready.length}
               </span>
             </div>
-            <div className="wm-scroll">
+            <div className="wm-scroll" hidden={listView}>
               <div className="wm-board">
                 {slotDays(board, (x) => x.slot).map(({ date, weekday, label, items }) => {
                   const split = items.some((x) => x.slot.id.endsWith("上午"));
@@ -533,7 +727,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                                           : result.assignments.has(d.id)
                                             ? ""
                                             : " wait") +
-                                      (filter && filter !== d.groupId ? " dim" : "")
+                                      (matchesGroup(d) ? "" : " dim")
                                     }
                                     draggable={active}
                                     aria-label={label + " " + d.title + " " + slotLabel(slot)}
@@ -594,6 +788,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                 })}
               </div>
             </div>
+            {listView && taskList}
             <div className="wm-board-head">
               <strong>各组机时</strong>
               <span>台 × 小时</span>
@@ -608,7 +803,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                 <thead>
                   <tr>
                     <th>使用组</th>
-                    {[...new Set([...w.participantGroupIds, ...result.totals.keys()])].map((id) => (
+                    {groups.map((id) => (
                       <th key={id}>
                         <button
                           className="text-button"
@@ -625,7 +820,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   {["申请", "拟分配", "已发布", "还差"].map((title, i) => (
                     <tr key={title}>
                       <td>{title}</td>
-                      {[...new Set([...w.participantGroupIds, ...result.totals.keys()])].map((id) => {
+                      {groups.map((id) => {
                         const x = result.totals.get(id),
                           value = x
                             ? [x.requested, x.allocated - x.published, x.published, Math.max(0, x.requested - x.allocated)][i]
@@ -742,128 +937,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           </>
         )}
       </section>
-      {multi && (
-        <section className="panel wm-list">
-          <div className="wm-board-head">
-            <strong>{filter ? names(filter) + " · " : ""}任务明细</strong>
-            {filter && (
-              <button className="text-button" onClick={() => setFilter("")}>
-                清除筛选
-              </button>
-            )}
-          </div>
-          <div className="wm-scroll">
-            <table>
-              <thead>
-                <tr>
-                  {["高优", "使用组 / 任务", "使用人", "安排时段", "申请 / 协商", "分配结果"].map((x) => (
-                    <th key={x}>{x}</th>
-                  ))}
-                  {canEdit && <th />}
-                </tr>
-              </thead>
-              <tbody>
-                {[...drafts, ...sec.demands.filter((d) => d.publishedAt)]
-                  .filter((d) => !filter || d.groupId === filter || result.live.get(d.id)?.some((b) => b.groupId === filter))
-                  .map((d) => {
-                    const times = w.slots.filter((x) => d.slotIds.includes(x.id));
-                    const counts = d.publishedAt
-                      ? times.map((t) => publishedCount(d.id, t))
-                      : [result.assignments.get(d.id)?.length ?? 0];
-                    const minCount = Math.min(...counts),
-                      maxCount = Math.max(0, ...counts);
-                    const locked = !!d.publishedAt || !canEdit;
-                    return (
-                      <tr key={d.id}>
-                        <td>{priority(d)}</td>
-                        <td className="wm-wrap">
-                          <strong>{publishedGroups(d) || names(d.groupId)}</strong>{" "}
-                          {d.taskTags?.map((t) => (
-                            <span key={t} className="wm-tag">
-                              {t}
-                            </span>
-                          ))}
-                          <TaskDescription text={d.title} />
-                        </td>
-                        <td>{d.operator?.name || "—"}</td>
-                        <td>
-                          {times.map((t) => (
-                            <div key={t.id}>{slotLabel(t)}</div>
-                          ))}
-                          <small>
-                            {duration(w.slots, d.slotIds)} 小时
-                            {d.requestedSlotIds?.join() !== d.slotIds.join() && d.requestedSlotIds
-                              ? " · 原选 " +
-                                w.slots
-                                  .filter((t) => d.requestedSlotIds!.includes(t.id))
-                                  .map(slotLabel)
-                                  .join("、")
-                              : ""}
-                          </small>
-                        </td>
-                        <td>
-                          {d.desired} / {d.negotiated ?? d.desired} 台
-                        </td>
-                        <td>
-                          {maxCount > 0 ? (
-                            <>
-                              <b className="wm-positive">{d.publishedAt ? "已发布" : "拟分配"}</b>
-                              <span> {minCount === maxCount ? maxCount : minCount + "–" + maxCount} 台</span>
-                            </>
-                          ) : (
-                            <span className="wm-error">
-                              {d.publishedAt ? "已释放" : times[0]?.startAt < s.now ? "时段已开始" : "待协调"}
-                            </span>
-                          )}
-                        </td>
-                        {canEdit && (
-                          <td>
-                            {!locked && (
-                              <div className="wm-line">
-                                {negotiate && (
-                                  <button className="text-button" disabled={busy} onClick={() => pickSlot(d)}>
-                                    调整
-                                  </button>
-                                )}
-                                {own(d) && (
-                                  <>
-                                    <button
-                                      className="text-button"
-                                      disabled={busy}
-                                      onClick={() => setEdit({ kind: "edit", d })}
-                                    >
-                                      编辑
-                                    </button>
-                                    <button
-                                      className="text-button"
-                                      disabled={busy}
-                                      onClick={() => {
-                                        if (window.confirm("撤回「" + d.title + "」？")) void action("remove", { id: d.id });
-                                      }}
-                                    >
-                                      撤回
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                {!sec.demands.length && (
-                  <tr>
-                    <td colSpan={7} className="wm-empty">
-                      暂无多机任务
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+      {!listView && taskList}
       {inspection && inspected && (
         <Dialog
           title={slotLabel(inspected.slot) + " · " + inspected.tasks.length + " 项任务"}

@@ -8,6 +8,7 @@ import { consecutive, duration, meetingGroups, meetingBounds, machineLabel, rack
 import type { Action, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 
 export type Run = (a: Action, msg?: string) => Promise<boolean>;
+export const taskTags = ["开箱", "过点"] as const;
 export const groupName = (s: PublicState, id: string) => s.groups.find((g) => g.id === id)?.name ?? id;
 export const reservedSummary = (racks: string[], count: number) =>
   racks.length ? "常占机器：" + racks.map((rack) => rack + "柜").join("、") + "，共" + count + "台" : "未设常占柜";
@@ -401,7 +402,7 @@ export function DemandForm({
               <>
                 <div className="wm-line">
                   任务标签{" "}
-                  {["开箱", "过点"].map((t) => (
+                  {taskTags.map((t) => (
                     <label key={t}>
                       <input
                         type="checkbox"
