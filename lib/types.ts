@@ -53,6 +53,7 @@ export type Account = {
 };
 export type UsageRequest = {
   weeklySection?: WeeklySectionName;
+  weeklyExclusive?: boolean;
   id: string;
   weeklyPlanId?: string;
   weeklyDemandId?: string;
@@ -181,6 +182,7 @@ export type WeeklyAllocation = {
   note: string;
 };
 export type WeeklyPlan = {
+  v3?: WeeklyExcelPlan;
   v2?: WeeklyWorkspace;
   endAt?: string;
   layout?: "table";
@@ -200,6 +202,52 @@ export type WeeklyPlan = {
   publishedAt: string;
 };
 export type WeeklySectionName = "day" | "multi";
+export type WeeklyPoolId = "blue-a5" | "green-a5" | "green-a3-bare" | "green-a3-lingshu";
+export type WeeklyPeriod = { startAt: string; endAt: string };
+export type WeeklyExcelPool = {
+  regularRack: string;
+  flexibleRacks: string[];
+  cards: Record<string, number>;
+  extraWindows: WeeklyPeriod[];
+  multiWindows?: WeeklyPeriod[];
+};
+export type WeeklyExcelDemand = {
+  id: string;
+  poolId: WeeklyPoolId;
+  groupId: string;
+  kind: WeeklySectionName;
+  quantity: number;
+  purpose: string;
+  user: string;
+  timing: string;
+  actual?: number;
+  shareCount?: number;
+  share?: boolean;
+  priority?: boolean;
+};
+export type WeeklyExcelRow = {
+  kind: "regular" | WeeklySectionName;
+  resourceId: string;
+  groupId: string;
+  demandId: string;
+  startAt: string;
+  endAt: string;
+};
+export type WeeklyExcelDraft = {
+  id: string;
+  inputVersion: number;
+  windowRulesVersion?: number;
+  rows: WeeklyExcelRow[];
+  decisions: Record<string, string>;
+};
+export type WeeklyExcelPlan = {
+  inputVersion: number;
+  pools: Partial<Record<WeeklyPoolId, WeeklyExcelPool>>;
+  regular: WeeklyExcelRow[];
+  demands: WeeklyExcelDemand[];
+  draft?: WeeklyExcelDraft;
+  published?: { draftId: string; publishedAt: string; hosts: string[]; windowRulesVersion?: number };
+};
 export type WeeklySlot = { id: string; label: string; startAt: string; endAt: string; enabled: boolean; saturdayDay: boolean };
 export type WorkspaceDemand = {
   requestedSlotIds?: string[];

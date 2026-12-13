@@ -82,6 +82,10 @@ import { bookingAvailability, displayBookings } from "@/lib/priority";
 import RequestAssignmentForm from "./request-assignment-form";
 import RequestPriorityForm from "./request-priority-form";
 import RequestExtensionForm from "./request-extension-form";
+import WeeklyPlanning from "./weekly-workspace";
+import WeeklyExcelWorkspace from "./weekly-excel-workspace";
+import WeeklyAllocation from "./weekly-allocation";
+import type { WeeklySectionName } from "@/lib/types";
 import WeeklyMeeting from "./weekly-meeting";
 import { meetingDemo } from "@/lib/meeting-demo";
 import { extensionResourceIds } from "@/lib/request-extension";
@@ -284,6 +288,8 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     [toast, setToast] = useState<OperationNotice | null>(null);
   const s = stored && demo ? { ...serializePublic(stored, stored.actor, stored.now, stored.adminConfigured), demo: true } : stored;
   const [weeklyDirty, setWeeklyDirty] = useState(false);
+  const [weeklyView, setWeeklyView] = useState<"meeting" | "excel" | "legacy" | "legacy-allocation">("meeting");
+  const [weeklyContext, setWeeklyContext] = useState<{ planId?: string; section: WeeklySectionName }>({ section: "day" });
   const [scheduleRange, setScheduleRange] = useState<TimelineRange>();
   const [search, setSearch] = useState(""),
     [typeFilter, setTypeFilter] = useState<string[] | null>(null),
@@ -474,18 +480,17 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     employeeId: "",
   };
   const admin = actor.role === "admin";
+  const canApply = admin || actor.role === "contact";
   const showNpuUsage = canViewNpuUsage(actor);
   const visitor = actor.role === "visitor";
   const visibleNav = nav.filter(n => visitor
-    ? n.id === "overview" || n.id === "schedule" || (n.id === "npu-usage" && showNpuUsage)
-    : (n.id !== "settings" || admin) && (n.id !== "npu-usage" || showNpuUsage) &&
-      (n.id !== "weekly" || admin || actor.role === "contact"));
+    ? n.id === "overview" || n.id === "schedule"
+    : (n.id !== "settings" || admin) && (n.id !== "npu-usage" || showNpuUsage));
   const defaultView = visitor ? "schedule" : "overview";
   const view = selectedView && visibleNav.some(n => n.id === selectedView) ? selectedView : defaultView;
   useEffect(() => {
     if (!loading && selectedView !== view) setView(view);
   }, [loading, selectedView, view]);
-  const canApply = admin || actor.role === "contact";
   const resources = s?.resources.filter((r) => !r.deleted) ?? [],
     current = s ? activeBookings(s, clock) : [];
   const used = new Set(current.map((b) => b.resourceId));
@@ -1073,7 +1078,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
           </div>
         </div>
         <main>
-          <div className={`page-heading${view === "weekly" ? " compact-allocation-heading" : ""}`}>
+          <div className={`page-heading${view === "weekly" && weeklyView === "meeting" ? " compact-allocation-heading" : ""}`}>
             <div>
               <div className="eyebrow">SERVER RESOURCE MANAGEMENT</div>
               <h1>
@@ -1127,7 +1132,35 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 </section>}
                 {view === "settings" && admin && <AdminSettings state={s} busy={busy} onAction={run} />}
                 {view === "npu-usage" && showNpuUsage && <NpuUsage state={s} demo={demo} />}
-                {view === "weekly" && (admin || actor.role === "contact") && <WeeklyMeeting key={actor.userId} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} />}
+                {view === "weekly" && canApply && <div className="weekly-table-tabs" aria-label="周排期方式">
+                  <button className={weeklyView === "meeting" ? "active" : ""} aria-pressed={weeklyView === "meeting"} disabled={busy || weeklyDirty} onClick={() => setWeeklyView("meeting")}>周会排期</button>
+                  <button className={weeklyView !== "meeting" ? "active" : ""} aria-pressed={weeklyView !== "meeting"} disabled={busy || weeklyDirty} onClick={() => setWeeklyView("excel")}>Excel 排期</button>
+                </div>}
+                {view === "weekly" && canApply && weeklyView === "meeting" && <WeeklyMeeting key={actor.userId} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} />}
+                {view === "weekly" && !canApply && (
+                  <section className="panel workspace-hub">
+                    <div><h2>组接口人认证</h2><p>认证通过后，可查看周排期，并在收集期间填写和编辑本组诉求。</p></div>
+                    <button className="button" onClick={() => setModal("identity")}>查看认证状态</button>
+                  </section>
+                )}
+                {view === "weekly" && canApply && weeklyView === "excel" && (
+                  <WeeklyExcelWorkspace key={`${actor.role}/${actor.groupId}`} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} onHistory={() => setWeeklyView("legacy")} />
+                )}
+                {view === "weekly" && canApply && weeklyView === "legacy" && <>
+                  <button className="button" disabled={weeklyDirty} onClick={() => setWeeklyView("excel")}>返回 Excel 周计划</button>
+                  <WeeklyPlanning state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} historyOnly {...weeklyContext}
+                    onSelect={(planId, section) => setWeeklyContext({ planId, section })}
+                    onOpenAllocation={(planId, section) => { setWeeklyContext({ planId, section }); setWeeklyView("legacy-allocation"); }} />
+                </>}
+                {view === "weekly" && canApply && weeklyView === "legacy-allocation" && (
+                  <WeeklyAllocation state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} {...weeklyContext}
+                    onSelect={(planId, section) => setWeeklyContext({ planId, section })}
+                    onBack={(planId, section) => {
+                      if (weeklyDirty && !window.confirm("返回周计划将放弃尚未保存的表格修改，是否继续？")) return;
+                      setWeeklyContext({ planId, section });
+                      setWeeklyView("legacy");
+                    }} />
+                )}
                 {view === "overview" && (
                   <>
                     <section className="kpi-grid">
@@ -1671,6 +1704,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                     <section className="panel team-directory-panel">
                       <div className="section-heading">
                         <div><h2>团队与接口人名录 <span className="count-pill">{s.groups.length}</span></h2><p>查看接口人资料与申请记录；管理员可为各团队申请，接口人可为本组申请。</p></div>
+                        {admin && <button className="button primary" onClick={() => { setEditGroup(null); setModal("group"); }}><Plus size={15} />新增使用组</button>}
                       </div>
                       <div className="table-scroll data-sheet-scroll" tabIndex={0} aria-label="团队与接口人名录，可横向滚动">
                         <table className="data-sheet team-directory-table" aria-label="团队与接口人名录">
@@ -3122,9 +3156,9 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
           </div>
         </Modal>
       )}
-      {modal === "group" && editGroup && (
+      {modal === "group" && admin && (
         <Modal
-          title="编辑组与接口人信息"
+          title={editGroup ? "编辑组与接口人信息" : "新增使用组"}
           sub="信息维护不会直接授予账号权限；接口人登录后仍需通过身份认证。"
           onClose={() => setModal(null)}
         >
@@ -3134,11 +3168,11 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
               if (
                 await run(
                   {
-                    type: "group.save",
-                    id: editGroup.id,
+                    type: editGroup ? "group.save" : "group.create",
+                    ...(editGroup ? { id: editGroup.id } : {}),
                     ...Object.fromEntries(new FormData(e.currentTarget)),
                   },
-                  "组信息已更新",
+                  editGroup ? "组信息已更新" : "使用组已新增",
                 )
               )
                 setModal(null);
@@ -3150,15 +3184,15 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                   required
                   name="name"
                   maxLength={50}
-                  defaultValue={editGroup.name}
-                  readOnly={editGroup.id === PLATFORM_GROUP_ID}
+                  defaultValue={editGroup?.name}
+                  readOnly={editGroup?.id === PLATFORM_GROUP_ID}
                 />
               </Field>
               <Field label="接口人姓名">
                 <input
                   name="contactName"
                   maxLength={50}
-                  defaultValue={editGroup.contactName}
+                  defaultValue={editGroup?.contactName}
                   placeholder="待配置"
                 />
               </Field>
@@ -3166,7 +3200,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 <input
                   name="employeeId"
                   maxLength={50}
-                  defaultValue={editGroup.employeeId}
+                  defaultValue={editGroup?.employeeId}
                   placeholder="待配置"
                 />
               </Field>
@@ -3180,7 +3214,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 取消
               </button>
               <button className="button primary" disabled={busy}>
-                保存信息
+                {editGroup ? "保存信息" : "新增使用组"}
               </button>
             </div>
           </form>

@@ -16,6 +16,7 @@ import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
 import { protectedRange, reflectReassignment } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
+import { applyWeeklyExcelAction } from "./weekly-excel-actions";
 import { bookingAvailability, displacesBooking, priorityLabel, priorityRank } from "./priority";
 import { priorityAdjustmentPlan } from "./priority-adjustment";
 import { currentGroupContacts } from "./group-contact";
@@ -79,17 +80,17 @@ export function activeBookings(s: State, now: string) {
 export function resourceSharingMode(resource?: Pick<Resource, "sharingMode">) {
   return resource?.sharingMode ?? "exclusive";
 }
+const exclusiveWeeklyRequest = (r?: UsageRequest) => r?.weeklySection === "multi" || r?.weeklyExclusive;
+
 export function approvalConflicts(s: State, request: UsageRequest, notBefore?: string) {
   const range = notBefore && request.startAt < notBefore ? { ...request, startAt: notBefore } : request;
   if (range.endAt <= range.startAt) return [];
-  return s.bookings.filter(
-    (b) =>
-      b.status === "scheduled" &&
-      request.resourceIds.includes(b.resourceId) &&
-      (resourceSharingMode(s.resources.find((r) => r.id === b.resourceId)) === "exclusive" || request.weeklySection === "multi" || s.requests.find(q => q.id === b.requestId)?.weeklySection === "multi" ||
-        (priorityRank[b.priority] < priorityRank[request.priority] && displacesBooking(b, s.bookings, range))) &&
-      overlaps(b, range),
-  );
+  return s.bookings.filter(b => {
+    if (b.status !== "scheduled" || !request.resourceIds.includes(b.resourceId) || !overlaps(b, range)) return false;
+    return resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) === "exclusive"
+      || exclusiveWeeklyRequest(request) || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId))
+      || (priorityRank[b.priority] < priorityRank[request.priority] && displacesBooking(b, s.bookings, range));
+  });
 }
 export function currentResourceUsage(
   s: State,
@@ -252,7 +253,8 @@ export function mutate(
       validateTimeBlocks(resource, { startAt, endAt });
       if (s.bookings.some(b => b.resourceId === id && b.requestId !== r.id
         && b.status === "scheduled" && overlaps(b, { startAt, endAt })
-        && (resourceSharingMode(resource) === "exclusive" || priorityRank[b.priority] !== priorityRank[r.priority])))
+        && (resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
+          || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId)) || priorityRank[b.priority] !== priorityRank[r.priority])))
         fail(`${resource.name} 在延长时段已有预约，请调整结束时间或先协调资源`, 409);
     }
     return { startAt, resourceIds };
@@ -413,7 +415,9 @@ export function mutate(
       fail("服务器名称重复");
   }
   if (action.type.startsWith("weekly.")) {
-    if (action.type.startsWith("weekly.v2.")) applyWorkspaceAction(s, actor, action, now, { fail, audit });
+    if (action.type.startsWith("weekly.v3.")) applyWeeklyExcelAction(s, actor, action, now, { fail, audit });
+    else if (action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("请使用 Excel 周计划流程", 409);
+    else if (action.type.startsWith("weekly.v2.")) applyWorkspaceAction(s, actor, action, now, { fail, audit });
     else if (action.type.startsWith("weekly.table.")) applyWeeklyTableAction(s, actor, action, now, { fail, audit });
     else applyWeeklyAction(s, actor, action, now, { fail, audit });
     s.revision++;
@@ -682,24 +686,30 @@ export function mutate(
       }
       break;
     }
+    case "group.create":
     case "group.save": {
       needAdmin();
-      const g = s.groups.find((g) => g.id === action.id);
-      if (!g) fail("组不存在", 404);
-      const before = { ...g };
-      if (g.id === PLATFORM_GROUP_ID && action.name !== "灵枢平台") fail("灵枢平台名称固定，可修改接口人信息");
-      g.name = text(action.name, "组名称", 50);
-      g.contactName = text(action.contactName ?? "", "接口人姓名", 50, false);
-      g.employeeId = text(action.employeeId ?? "", "工号", 50, false);
-      if (s.groups.some((x) => x.id !== g.id && x.name === g.name))
-        fail("组名称重复");
+      const creating = action.type === "group.create";
+      const existing = creating ? undefined : s.groups.find(g => g.id === action.id);
+      if (!creating && !existing) fail("组不存在", 404);
+      if (existing?.id === PLATFORM_GROUP_ID && action.name !== "灵枢平台") fail("灵枢平台名称固定，可修改接口人信息");
+      const group = {
+        id: existing?.id ?? crypto.randomUUID(),
+        name: text(action.name, "组名称", 50),
+        contactName: text(action.contactName ?? "", "接口人姓名", 50, false),
+        employeeId: text(action.employeeId ?? "", "工号", 50, false),
+      };
+      if (s.groups.some(g => g.id !== group.id && g.name === group.name)) fail("组名称重复");
+      const before = existing ? { ...existing } : null;
+      if (existing) Object.assign(existing, group);
+      else s.groups.push(group);
       audit(
-        "修改组信息",
+        creating ? "新增使用组" : "修改组信息",
         "group",
-        g.id,
-        `更新 ${g.name} 接口人信息`,
+        group.id,
+        creating ? "新增使用组 " + group.name : "更新 " + group.name + " 接口人信息",
         before,
-        g,
+        group,
       );
       break;
     }

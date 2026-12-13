@@ -84,3 +84,20 @@ test("CSV/Excel rows support unavailable and boolean visibility; blanks preserve
   assert.throws(() => importRows("名称,类型,IP,使用方式,隐藏\n测试,8卡,192.0.2.211,裸机,也许"), /隐藏/);
   assert.throws(() => apply(s, { type: "resource.save", resource: { ...row, ip: "192.0.2.212", hidden: "false" } }), /隐藏设置/);
 });
+
+test("blue cabinet04 is hidden only from visitors including mixed request details", () => {
+  let s = setup();
+  s.resources[1] = { ...s.resources[1], zone: "blue", family: "A5", rack: "计算柜04" };
+  s = request(s, s.resources.map(r => r.id));
+  s = apply(s, { type: "request.review", id: s.requests[0].id, approve: true });
+  const visitor = { ...contact, role: "visitor" as const, userId: "", groupId: "" };
+  const visible = serializePublic(s, visitor, now, true);
+  assert.equal(visible.resources.length, 1);
+  assert.equal(visible.requests.length, 0);
+  assert.equal(visible.bookings.length, 1);
+  assert(!JSON.stringify(visible).includes(s.resources[1].id));
+  for (const actor of [admin, contact, { ...contact, role: "member" as const }])
+    assert.equal(serializePublic(s, actor, now, true).resources.length, 2);
+  s.resources[1].zone = "green";
+  assert.equal(serializePublic(s, visitor, now, true).resources.length, 2);
+});

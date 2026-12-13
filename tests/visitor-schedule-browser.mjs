@@ -7,13 +7,12 @@ const bundled = await build({
   stdin: {
     contents: `export { demoState, demoAdmin } from "./lib/demo";
 export { serializePublic } from "./lib/domain";
-export { liveView } from "./lib/npu-live";
-export { analyzeUsage, usageRange } from "./lib/npu-usage";`,
+export { liveView } from "./lib/npu-live";`,
     resolveDir: process.cwd(),
   },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { demoState, demoAdmin, serializePublic, liveView, analyzeUsage, usageRange } = await import(
+const { demoState, demoAdmin, serializePublic, liveView } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 const visitor = { userId: "", displayName: "访客", email: "", role: "visitor", groupId: "", employeeId: "" };
@@ -103,7 +102,8 @@ try {
     weeklySection: "multi", priority: "normal", startAt: at("11:00"), endAt: at("11:50") };
   const ordinary = { ...state.bookings[0], id: "ordinary", requestId: "ordinary-request",
     resourceId: resource.id, groupId, priority: "normal", status: "scheduled", startAt: at("10:00"), endAt: at("11:50") };
-  state.resources = [resource, pendingResource];
+  const hiddenResource = { ...resource, id: "hidden-node", ip: "192.0.2.200", name: "柜09-CPU2", hidden: true };
+  state.resources = [resource, pendingResource, hiddenResource];
   state.requests = [handoff];
   state.bookings = [ordinary, { ...ordinary, id: "multinode", requestId: handoff.id, startAt: handoff.startAt },
     { ...ordinary, id: "pending", groupId: pendingGroup, resourceId: pendingResource.id, startAt: at("10:44") }];
@@ -115,8 +115,11 @@ try {
   let fullSnapshot = false;
   let delayGroup = "";
   let completeDelayedResponse;
-  await liveContext.route("**/api/state", route => route.fulfill({ json: serializePublic(state, liveActor, at("10:45"), true) }));
-  await liveContext.route("**/api/npu-usage?*", route => route.fulfill({ json: analyzeUsage(state, [], latest, usageRange(day, day, now)) }));
+  const publicState = () => serializePublic(state, liveActor, at("10:45"), true);
+  await liveContext.route("**/api/state", route => route.fulfill({ json: publicState() }));
+  await liveContext.route("**/api/npu-live/fleet", route => route.fulfill({ json: latest.map(row => ({
+    id: row.resourceId, snapshot: {...row.snapshot, expected: row.expected},
+  })) }));
   await liveContext.route("**/api/npu-live?*", async route => {
     const requestedGroup = new URL(route.request().url()).searchParams.get("group");
     if (requestedGroup === delayGroup) await new Promise(resolve => { completeDelayedResponse = resolve; });
@@ -132,6 +135,10 @@ try {
   livePage.setDefaultTimeout(6000);
   await livePage.clock.install({ time: now });
   await livePage.goto(base);
+  const usageNav = livePage.getByRole("button", { name: "NPU 使用分析", exact: true });
+  await expect(usageNav).toBeVisible();
+  const usageRate = livePage.getByText(/当前资源使用率/);
+  await expect(usageRate).toBeVisible();
   const cabinet = livePage.getByRole("button", { name: /柜 09.*整机空闲 0.*待确认 1/ });
   await cabinet.click();
   await expect(livePage.getByText("空闲 4 / 8 · 样本不全")).toBeVisible();
@@ -143,15 +150,27 @@ try {
   await expect(currentUse.getByText(/11:00/)).toBeVisible();
   await expect(livePage.locator(".timeline-ordinary.is-available")).toHaveAttribute("aria-label", /10:00 — .*11:00$/);
   await expect(livePage.getByRole("button", { name: /普通时段不可用.*11:00.*11:50.*多机任务占用/ })).toBeVisible();
+  const history = currentUse.getByRole("columnheader", { name: "近 1 小时卡占用" });
+  await expect(history).toBeVisible();
+  await livePage.getByLabel("排期组筛选", { exact: true }).selectOption(pendingGroup);
+  const outside = currentUse.locator(".npu-live-slot-outside");
+  const pending = currentUse.locator(".npu-live-slot-pending");
+  await expect(outside.first().locator("path")).toHaveCount(1);
+  await expect(outside.first().locator("title")).toHaveText("09:45–09:50 无本组排期");
+  await expect(pending.locator("circle")).toHaveCount(1);
+  await expect(pending.locator("title")).toHaveText("10:40–10:45 待同步");
   liveActor = visitor;
   await livePage.reload();
   await expect(livePage.getByRole("heading", { name: /^使用排期/ })).toBeVisible();
   await livePage.getByLabel("排期组筛选", { exact: true }).selectOption(groupId);
   await expect(currentUse.getByText("4 / 8", { exact: true })).toBeVisible();
+  await expect(history).toHaveCount(0);
+  await expect(usageNav).toHaveCount(0);
   await expect(currentUse.getByRole("link", { name: "登录" })).toHaveCount(0);
   liveActor = { ...visitor, userId: "signed-in-member", role: "member", displayName: "普通用户" };
   await livePage.clock.setSystemTime(now + 120_000);
   await livePage.reload();
+  await expect(livePage.getByRole("heading", { name: /^资源总览/ })).toBeVisible();
   await livePage.getByRole("button", { name: "使用排期", exact: true }).click();
   const memberGroup = livePage.getByLabel("排期组筛选", { exact: true });
   await memberGroup.selectOption(groupId);
@@ -165,14 +184,6 @@ try {
   await expect(currentUse.getByText("正在读取机器状态…")).toHaveCount(0);
   delayGroup = "";
   completeDelayedResponse?.();
-
-  await memberGroup.selectOption(pendingGroup);
-  const outside = currentUse.locator(".npu-live-slot-outside");
-  const pending = currentUse.locator(".npu-live-slot-pending");
-  await expect(outside.first().locator("path")).toHaveCount(1);
-  await expect(outside.first().locator("title")).toHaveText("09:45–09:50 无本组排期");
-  await expect(pending.locator("circle")).toHaveCount(1);
-  await expect(pending.locator("title")).toHaveText("10:40–10:45 待同步");
 
   const handoffAt = Date.parse(handoff.startAt);
   responseTime = handoffAt - 70_000;
@@ -201,8 +212,23 @@ try {
   completeDelayedResponse();
   await expect(currentUse.getByText("本组当前没有生效的日常排期。")).toBeVisible();
   assert.deepEqual(liveErrors, []);
+  liveActor = visitor;
+  await livePage.reload({ waitUntil: "networkidle" });
+  await expect(livePage.getByRole("heading", { name: /^使用排期/ })).toBeVisible();
+  await livePage.getByLabel("排期组筛选", { exact: true }).selectOption("");
+  await expect(currentUse).toContainText("选择使用组后查看当前用机");
+  await livePage.getByRole("button", { name: "资源总览", exact: true }).click();
+  await expect(livePage.getByRole("heading", { name: /^资源总览/ })).toBeVisible();
+  await expect(usageRate).toHaveCount(0);
+  const fleet = livePage.getByRole("region", { name: "服务器与卡状态" });
+  await expect(fleet.getByText("2 柜 · 2 台", { exact: true })).toBeVisible();
+  await cabinet.click();
+  await expect(fleet.getByRole("button", { name: resource.ip, exact: true })).toBeVisible();
+  await expect(fleet.getByRole("button", { name: hiddenResource.ip, exact: true })).toHaveCount(0);
+  await expect(fleet.getByText("空闲 4 / 8 · 样本不全")).toBeVisible();
+  assert.deepEqual(liveErrors, []);
   await liveContext.close();
-  console.log("Live access, handoff, cache countdown, clock skew and chart gap markers passed.");
+  console.log("Live access, handoff, cache countdown, clock skew, chart gap markers and visitor cabinet visibility passed.");
 } finally {
   await browser.close();
 }

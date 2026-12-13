@@ -9,13 +9,18 @@ export function canViewNpuUsage(actor: Pick<Actor, "role">) {
 }
 
 export function canViewNpuFleet(actor: Pick<Actor, "role">) {
-  return canViewNpuUsage(actor) || actor.role === "visitor";
+  return actor.role === "admin" || actor.role === "contact" || actor.role === "visitor";
+}
+
+export function isResourceHidden(r: Resource, actor: Pick<Actor, "role">) {
+  if (actor.role === "admin") return false;
+  return !!r.hidden || (actor.role === "visitor" && r.zone === "blue" && r.rack === "计算柜04");
 }
 
 /** Apply before serializing, including action responses and demo role changes. */
 export function visibleResourceState(s: State, actor: Actor): State {
   if (actor.role === "admin") return s;
-  const hidden = new Set(s.resources.filter(r => r.hidden).map(r => r.id));
+  const hidden = new Set(s.resources.filter(r => isResourceHidden(r, actor)).map(r => r.id));
   const privateRequests = new Set(s.requests.filter(r => r.resourceIds.some(id => hidden.has(id))).map(r => r.id));
   const privateBookings = new Set(s.bookings.filter(b => hidden.has(b.resourceId) || privateRequests.has(b.requestId)).map(b => b.id));
   return {

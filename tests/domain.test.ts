@@ -53,6 +53,23 @@ const apply = (s: State, a: Record<string, unknown>, who = admin) =>
 function setup() {
   return apply(emptyState(), { type: "resource.save", resource: row });
 }
+test("only admins can add a unique usage group for a booking", () => {
+  const s = setup();
+  const create = { type: "group.create", name: "其他项目" };
+  assert.throws(() => apply(s, create, contact), /管理员/);
+  assert.throws(() => apply(s, { ...create, name: s.groups[0].name }), /组名称重复/);
+  const next = apply(s, create);
+  const group = next.groups.find(g => g.name === create.name)!;
+  assert.ok(group.id);
+  assert.equal(group.employeeId, "");
+  assert.equal(next.groups.length, s.groups.length + 1);
+  assert.equal(apply(next, {
+    type: "request.create", groupId: group.id, resourceIds: [s.resources[0].id],
+    startAt: "2026-10-20T01:00:00.000Z", endAt: "2026-10-20T02:00:00.000Z",
+    priority: "high", purpose: "技术项目占用",
+  }).requests.at(-1)?.groupId, group.id);
+});
+
 function request(
   s: State,
   startAt = "2026-10-20T01:00:00.000Z",

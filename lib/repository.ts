@@ -74,16 +74,18 @@ export async function saveState(db: D1Database, before: State, after: State) {
   ];
   for (const t of tables) {
     const old = new Map(before[t].map((x) => [x.id, JSON.stringify(x)]));
-    for (const row of after[t]) {
-      const data = JSON.stringify(row);
-      if ((t === "groups" && before.revision === 0) || old.get(row.id) !== data)
-        statements.push(
-          db
-            .prepare(
-              `INSERT INTO ${tableName(t)}(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`,
-            )
-            .bind(row.id, data),
-        );
+    const changed = after[t].map(row => ({ id: row.id, data: JSON.stringify(row) }))
+      .filter(row => (t === "groups" && before.revision === 0) || old.get(row.id) !== row.data);
+    if ((t === "requests" || t === "bookings") && changed.length > 32) {
+      // A weekly publication fans out to many bookings. Keep the revision guard
+      // and payload writes in the same D1 transaction.
+      for (let i = 0; i < changed.length; i += 96) statements.push(db.prepare(
+        `INSERT INTO ${t}(id,payload) SELECT json_extract(value,'$.id'), value FROM json_each(?) WHERE 1 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`,
+      ).bind(`[${changed.slice(i, i + 96).map(row => row.data).join(",")}]`));
+    } else for (const row of changed) {
+      statements.push(db.prepare(
+        `INSERT INTO ${tableName(t)}(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`,
+      ).bind(row.id, row.data));
     }
   }
   if (JSON.stringify(before.settings) !== JSON.stringify(after.settings))

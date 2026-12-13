@@ -23,6 +23,19 @@ export function calendarRange(date: string, mode: "week" | "day"): TimelineRange
   };
 }
 
+/** Select the ordinary-assignment summary around the Monday handover. */
+export function ordinarySummaryRange(range: TimelineRange, now: string, handoverHour = 12): TimelineRange {
+  const start = Date.parse(range.startAt), end = Date.parse(range.endAt), current = Date.parse(now);
+  if (!(start <= current && current < end)) return range;
+  const chinaNow = new Date(current + offset);
+  const date = chinaNow.toISOString().slice(0, 10);
+  const week = calendarRange(date, "week");
+  const monday = Date.parse(week.startAt), handover = monday + handoverHour * hour;
+  if (current < handover && handoverHour === 14) return { startAt: range.startAt, endAt: new Date(Math.min(end, handover)).toISOString() };
+  if (current < handover) return { startAt: new Date(monday - 7 * day).toISOString(), endAt: new Date(monday).toISOString() };
+  return { startAt: new Date(Math.max(start, handover)).toISOString(), endAt: range.endAt };
+}
+
 export function customRange(start: string, end: string): TimelineRange {
   const startMs = Date.parse(`${start}+08:00`);
   const endMs = Date.parse(`${end}+08:00`);

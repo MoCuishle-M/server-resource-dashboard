@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calendarRange, customRange, layoutBookings, layoutGroupAvailability, shiftDate, timelineTicks } from "../lib/schedule";
+import { calendarRange, customRange, layoutBookings, layoutGroupAvailability, ordinarySummaryRange, shiftDate, timelineTicks } from "../lib/schedule";
 import type { Booking } from "../lib/types";
 import { bookingAvailability, displayBookings, requestPriorityPreview } from "../lib/priority";
 import type { Resource } from "../lib/types";
@@ -173,4 +173,12 @@ test("legacy preempted intervals display only lost gaps, including nested preemp
   const after = { ...booking("after", at(6), at(10), "preempted"), parentId: original.id };
   const tail = { ...booking("tail", at(8), at(10)), parentId: after.id };
   assert.deepEqual(displayBookings([original, before, after, tail]).filter(b => b.status === "preempted").map(b => [b.startAt, b.endAt]), [[at(4), at(6)], [at(6), at(8)]]);
+});
+
+test("current ordinary summary switches weeks at Monday noon Beijing time", () => {
+  const week = calendarRange("2026-11-16", "week");
+  assert.deepEqual(ordinarySummaryRange(week, "2026-11-16T03:59:59Z"), calendarRange("2026-11-09", "week"));
+  assert.deepEqual(ordinarySummaryRange(week, "2026-11-16T04:00:00Z"), { startAt: "2026-11-16T04:00:00.000Z", endAt: week.endAt });
+  const historical = calendarRange("2026-11-09", "day");
+  assert.deepEqual(ordinarySummaryRange(historical, "2026-11-16T04:00:00Z"), historical);
 });

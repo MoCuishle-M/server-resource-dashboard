@@ -1,6 +1,7 @@
 import type { Action, Actor, State, WeeklyAllocation, WeeklyDemand, WeeklyLine, WeeklyPlan } from "./types";
 import { applyMeeting } from "./weekly-meeting-actions";
 import { calendarRange } from "./schedule";
+import { isResourceHidden } from "./resource-policy";
 import { checkWeeklyPlan, demandRange, suggestWeeklyPlan, weeklyCategoryLabels, weeklyDemands } from "./weekly-planner";
 
 type Helpers = {
@@ -246,7 +247,7 @@ function visibleWorkspace(p: WeeklyPlan, hidden: Set<string>, contact: boolean, 
 export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyPlans" | "weeklyDemands"> {
   if (actor.role === "admin") return { weeklyPlans: s.weeklyPlans, weeklyDemands: s.weeklyDemands };
   const contact = actor.role === "contact";
-  const hidden = new Set(s.resources.filter(r => r.hidden).map(r => r.id));
+  const hidden = new Set(s.resources.filter(r => isResourceHidden(r, actor)).map(r => r.id));
   const privateDemand = new Set(s.weeklyDemands.filter(d => d.lines.some(l => l.preferredResourceIds.some(id => hidden.has(id)))
     || s.weeklyPlans.some(p => p.allocations.some(a => a.demandId === d.id && a.resourceIds.some(id => hidden.has(id))))).map(d => d.id));
   const ds = s.weeklyDemands.filter(d => !privateDemand.has(d.id));
@@ -256,6 +257,7 @@ export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyP
   return {
     weeklyDemands: visible.map(d => own(d.id) ? d : { ...d, applicantId: "", reason: "", timeNote: "", shareNote: "", shareWithDemandIds: [], lines: d.lines.map(l => ({ ...l, preferredResourceIds: [] })) }),
     weeklyPlans: plans.map(p => ({ ...p,
+      ...(p.v3 ? { v3: publicWeeklyExcel(p.v3, actor) } : {}),
       ...(p.v2 ? { v2: visibleWorkspace(p, hidden, contact, actor.groupId) } : {}),
       resourceIds: p.resourceIds?.filter(id => !hidden.has(id)),
       clearedResourceIds: p.clearedResourceIds?.filter(id => !hidden.has(id)),
@@ -268,3 +270,4 @@ export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyP
     })),
   };
 }
+import { publicWeeklyExcel } from "./weekly-excel-actions";

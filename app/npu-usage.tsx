@@ -85,12 +85,13 @@ function demoAnalysis(state: State, start: string, end: string, groupId: string,
     scope ? { scope, routineBookingIds } : undefined);
 }
 
-function Ranking({ rows, metric, descending, groups = false, crossGroup = false, selected, onSelect }: {
+function Ranking({ rows, metric, descending, groups = false, crossGroup = false, machineIps, selected, onSelect }: {
   rows: (Cell & { id: string; name: string })[];
   metric: Metric;
   descending: boolean;
   groups?: boolean;
   crossGroup?: boolean;
+  machineIps?: ReadonlyMap<string, string>;
   selected: string;
   onSelect: (id: string) => void;
 }) {
@@ -104,12 +105,15 @@ function Ranking({ rows, metric, descending, groups = false, crossGroup = false,
   return <div className={scrollable ? "npu-table-wrap npu-machine-scroll" : "npu-table-wrap"}
     tabIndex={scrollable ? 0 : undefined} role={scrollable ? "region" : undefined}
     aria-label={scrollable ? "机器排行，可上下滚动" : undefined}><table className="npu-table">
-    <thead><tr><th>名次</th><th>{groups ? "组别" : "服务器"}</th><th>卡占用率</th><th>计算利用率</th>
+    <thead><tr><th>名次</th><th className={groups ? undefined : "npu-machine-name"}>{groups ? "组别" : "服务器"}</th>
+      {machineIps && <th scope="col">服务器 IP</th>}
+      <th>卡占用率</th><th>计算利用率</th>
       <th>覆盖率</th><th>{groups ? "排期卡时" : "观测卡时"}</th>
       {crossGroup && <><th>跨组共用卡时</th><th>跨组共用占用率</th></>}</tr></thead>
     <tbody>{sorted.map((row, index) => <tr key={row.id} className={selected === row.id ? "npu-selected" : undefined}>
       <td>{ranked(row) ? index + 1 : "—"}</td>
       <th scope="row"><button className="text-button" onClick={() => onSelect(row.id)}>{groups ? <strong>{row.name}</strong> : row.name}</button></th>
+      {machineIps && <td className="mono">{machineIps.get(row.id) || "—"}</td>}
       <td>{percent(valueOf(row, "occupied"))}</td><td>{percent(valueOf(row, "compute"))}</td>
       <td>{percent(coverage(row, metric))}</td><td>{hours(groups ? row.expected : row.observed)}</td>
       {crossGroup && <><td>{hours(row.shared)}</td>
@@ -201,8 +205,9 @@ function UsageTrend({ data, values }: { data: NpuAnalysis; values: Cell[] }) {
   </>;
 }
 
-function UsageSection({ title, scope, controls, exampleState, excludedMachineIds, start, end, metric, descending, refresh }: {
+function UsageSection({ title, scope, controls, exampleState, machineIps, excludedMachineIds, start, end, metric, descending, refresh }: {
   title: string; scope?: UsageScope; controls?: ReactNode; exampleState: State | null;
+  machineIps: ReadonlyMap<string, string>;
   excludedMachineIds: ReadonlySet<string>;
   start: string; end: string; metric: Metric; descending: boolean; refresh: number;
 }) {
@@ -283,7 +288,7 @@ function UsageSection({ title, scope, controls, exampleState, excludedMachineIds
       </section>
       <section className="npu-scope-ranking">
         <h3>机器排行</h3>
-        <Ranking rows={machines} metric={metric} descending={descending} selected={machine} onSelect={setMachine} />
+        <Ranking rows={machines} machineIps={machineIps} metric={metric} descending={descending} selected={machine} onSelect={setMachine} />
         {!exclusive && pendingMachines.length > 0 && <div className="npu-pending">
           <h3>待接入采集（{pendingMachines.length} 台）</h3>
           <p className="npu-legend">台账里已可用，尚未收到采样，不参与排行和覆盖率计算。</p>
@@ -317,8 +322,9 @@ export default function NpuUsage({ state, demo }: { state: State; demo: boolean 
   const [view, setView] = useState<UsageView>("overall");
   const tabId = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const machineIps = new Map(state.resources.map(({ id, ip }) => [id, ip]));
   const excludedMachineIds = new Set(state.resources.filter(isBlueRack04).map(resource => resource.id));
-  const props = { start, end, metric, descending, refresh, excludedMachineIds, exampleState: demo ? state : null };
+  const props = { start, end, metric, descending, refresh, machineIps, excludedMachineIds, exampleState: demo ? state : null };
 
   return <div className="npu-usage">
     <div className="npu-filters">
