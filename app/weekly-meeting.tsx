@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { CalendarDays, Plus, SlidersHorizontal, Star, GripVertical, Check, ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
 import type { PublicState, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 import { calendarRange, shiftDate } from "@/lib/schedule";
@@ -198,6 +198,21 @@ type Edit =
   | { kind: "move"; d: WorkspaceDemand; slots: string[] }
   | { kind: "publish"; revision: number };
 
+type TaskDrag = { id: string; slotId: string; revision: number };
+type DropMark = { slotId: string; before?: string; after?: string };
+
+// Dropping on another card takes its position. Include the gaps and the
+// unused space above and below the stack in the first/last drop targets.
+function dropTarget(e: DragEvent<HTMLDivElement>, tasks: WorkspaceDemand[]) {
+  const stack = e.currentTarget.querySelector(".wm-chips");
+  if (!stack) return;
+  const { top, bottom } = stack.getBoundingClientRect();
+  const y = Math.max(top, Math.min(e.clientY, bottom));
+  const cards = Array.from(stack.querySelectorAll(".wm-chip"));
+  const index = cards.findIndex((card) => card.getBoundingClientRect().bottom >= y);
+  return tasks[index === -1 ? tasks.length - 1 : index];
+}
+
 function Progress({ stage, ended }: { stage: ReturnType<typeof meetingStage>; ended: boolean }) {
   const current = stage === "collecting" ? 0 : stage === "complete" ? 2 : 1;
   return (
@@ -266,7 +281,9 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   }
   const [tag, setTag] = useState("");
   const [inspection, inspect] = useState<{ slotId: string; taskId?: string }>();
-  const dragSource = useRef("");
+  const pressed = useRef<TaskDrag | null>(null);
+  const dragSource = useRef<TaskDrag | null>(null);
+  const [dropMark, setDropMark] = useState<DropMark>();
   const w = p.v2!,
     multi = part === "multi",
     sec = w.sections[part],
@@ -306,7 +323,24 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
       },
       message,
     );
-  const adjust = (d: WorkspaceDemand, updates: object) => action("adjust", { items: [{ id: d.id, ...updates }] });
+  function adjust(d: WorkspaceDemand, updates: object) {
+    setError("");
+    return action("adjust", { items: [{ id: d.id, ...updates }] });
+  }
+  const canRank = (d: WorkspaceDemand) =>
+    !d.publishedAt && w.slots.some((t) => t.id === d.slotIds[0] && t.startAt >= s.now);
+  function reorder(d: WorkspaceDemand, target: WorkspaceDemand, slotId: string) {
+    if (!negotiate || busy || d === target) return;
+    if (!canRank(d) || !canRank(target)) return setError("已发布或已开始的任务不能调整顺序。");
+    if (!!d.high !== !!target.high) return setError("高优任务排在普通任务前面。跨优先级调整请先修改星标。");
+    setError("");
+    void action("reorder", { id: d.id, targetId: target.id, slotId });
+  }
+  function finishDrag() {
+    pressed.current = null;
+    dragSource.current = null;
+    setDropMark(undefined);
+  }
   function move(d: WorkspaceDemand, from: string, to: string) {
     if (from === to || !negotiate || d.publishedAt || busy) return;
     const slots = shiftSlots(w.slots, d.slotIds, from, to);
@@ -368,7 +402,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     .filter((d) => !tag || d.taskTags?.includes(tag))
     .map((d) => ({ d, times: w.slots.filter((t) => d.slotIds.includes(t.id)) }))
     .sort((a, b) => (a.times[0]?.startAt ?? "").localeCompare(b.times[0]?.startAt ?? ""));
-  // Keep the list in submission order while priority changes re-sort the board.
+  // Starring a task only changes priority on the board, not the reading order.
   const comparison = inspected
     ? sec.demands
         .filter((d) => inspected.tasks.includes(d))
@@ -688,19 +722,47 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                             key={slot.id}
                             data-slot={slot.id}
                             style={{ gridRow }}
-                            className={"wm-slot" + (over ? " wm-over" : "") + (past ? " wm-past" : "")}
+                            className={
+                              "wm-slot" + (over ? " wm-over" : "") + (past ? " wm-past" : "") +
+                              (dropMark?.slotId === slot.id ? " wm-over-target" : "")
+                            }
                             onDragOver={(e) => {
-                              if (!negotiate || past) return;
+                              const drag = dragSource.current;
+                              if (!drag || !negotiate || busy || past) return;
                               e.preventDefault();
-                              e.currentTarget.classList.add("wm-over-target");
+                              const mark: DropMark = { slotId: slot.id };
+                              if (drag.slotId === slot.id) {
+                                const source = tasks.find((t) => t.id === drag.id);
+                                const target = dropTarget(e, tasks);
+                                if (
+                                  source && target && source !== target && canRank(source) && canRank(target) &&
+                                  !!source.high === !!target.high
+                                ) {
+                                  if (tasks.indexOf(source) < tasks.indexOf(target)) mark.after = target.id;
+                                  else mark.before = target.id;
+                                }
+                              }
+                              setDropMark((old) =>
+                                old?.slotId === mark.slotId && old.before === mark.before && old.after === mark.after
+                                  ? old
+                                  : mark,
+                              );
                             }}
-                            onDragLeave={(e) => e.currentTarget.classList.remove("wm-over-target")}
+                            onDragLeave={(e) => {
+                              if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                              setDropMark((old) => old?.slotId === slot.id ? undefined : old);
+                            }}
                             onDrop={(e) => {
                               e.preventDefault();
-                              e.currentTarget.classList.remove("wm-over-target");
-                              const [id, from] = e.dataTransfer.getData("application/x-weekly-task").split("/");
-                              const d = drafts.find((x) => x.id === id);
-                              if (d?.slotIds.includes(from)) move(d, from, slot.id);
+                              const drag = dragSource.current;
+                              finishDrag();
+                              if (!drag || !negotiate || busy || past) return;
+                              if (drag.revision !== s.revision) return setError("排期已更新，请重新拖动。");
+                              const d = drafts.find((x) => x.id === drag.id);
+                              if (!d?.slotIds.includes(drag.slotId)) return;
+                              if (drag.slotId !== slot.id) return move(d, drag.slotId, slot.id);
+                              const target = dropTarget(e, tasks);
+                              if (target) reorder(d, target, slot.id);
                             }}
                           >
                             <div className="wm-clock" title={slotLabel(slot)}>
@@ -717,40 +779,47 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                             </div>
                             <div className="wm-chips">
                               {tasks.map((d) => {
-                                const active = negotiate && !d.publishedAt;
+                                const active = negotiate && !busy && !d.publishedAt;
+                                const waiting = !d.publishedAt && !result.assignments.has(d.id);
                                 const label = d.publishedAt ? publishedGroups(d) : names(d.groupId);
+                                const stateLabel = (d.high ? " 高优" : "") + (waiting ? " 待协调" : "");
                                 return (
                                   <button
                                     key={d.id}
                                     className={
                                       "wm-chip" +
-                                      (d.publishedAt
-                                        ? " done"
-                                        : d.high
-                                          ? " high"
-                                          : result.assignments.has(d.id)
-                                            ? ""
-                                            : " wait") +
+                                      (d.publishedAt ? " done" : d.high ? " high" : "") +
+                                      (waiting ? " wait" : "") +
+                                      (dropMark?.slotId === slot.id && dropMark.before === d.id ? " wm-insert-before" : "") +
+                                      (dropMark?.slotId === slot.id && dropMark.after === d.id ? " wm-insert-after" : "") +
                                       (matchesGroup(d) ? "" : " dim")
                                     }
                                     draggable={active}
-                                    aria-label={label + " " + d.title + " " + slotLabel(slot)}
+                                    aria-label={label + " " + d.title + " " + slotLabel(slot) + stateLabel}
+                                    title={waiting ? "待协调" : undefined}
                                     aria-haspopup="dialog"
+                                    aria-keyshortcuts={active ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+                                    onKeyDown={(e) => {
+                                      if (!active || !e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+                                      e.preventDefault();
+                                      const target = tasks[tasks.indexOf(d) + (e.key === "ArrowUp" ? -1 : 1)];
+                                      if (target) reorder(d, target, slot.id);
+                                    }}
                                     onPointerDown={() => {
                                       // The board may scroll between pressing a card and the browser starting a drag.
-                                      dragSource.current = active ? d.id + "/" + slot.id : "";
+                                      pressed.current = active ? { id: d.id, slotId: slot.id, revision: s.revision } : null;
                                     }}
                                     onPointerUp={() => {
-                                      dragSource.current = "";
+                                      pressed.current = null;
                                     }}
                                     onDragStart={(e) => {
-                                      e.dataTransfer.setData(
-                                        "application/x-weekly-task",
-                                        dragSource.current || d.id + "/" + slot.id,
-                                      );
-                                      dragSource.current = "";
+                                      const drag = pressed.current ?? { id: d.id, slotId: slot.id, revision: s.revision };
+                                      dragSource.current = drag;
+                                      pressed.current = null;
+                                      e.dataTransfer.setData("application/x-weekly-task", drag.id + "/" + drag.slotId);
                                       e.dataTransfer.effectAllowed = "move";
                                     }}
+                                    onDragEnd={finishDrag}
                                     onClick={() => inspect({ slotId: slot.id, taskId: d.id })}
                                   >
                                     <span className="wm-chip-line">

@@ -200,6 +200,33 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       summary = "撤回需求";
       break;
     }
+    case "weekly.meeting.reorder": {
+      negotiateOnly();
+      if (!multi) fail("仅多机任务可调整顺序");
+      if (a.editRevision !== s.revision) fail("排期已更新，请重新核对顺序", 409);
+      const source = editable(a.id);
+      const target = editable(a.targetId);
+      const slotId = text(a.slotId, "时段");
+      if (source === target || !source.slotIds.includes(slotId) || !target.slotIds.includes(slotId))
+        fail("请选择同一时段内的两项任务");
+      if (!!source.high !== !!target.high) fail("请先调整高优标记，再移动顺序");
+      slots(source.slotIds);
+      slots(target.slotIds);
+      // Only reorder the positions occupied by peers in this slot. Other
+      // priority tiers keep their tie-breaks even if stars change later.
+      const indices = sec.demands.flatMap((d, i) =>
+        !d.publishedAt && !!d.high === !!source.high && d.slotIds.includes(slotId) ? [i] : [],
+      );
+      const peers = indices.map((i) => sec.demands[i]);
+      const to = peers.indexOf(target);
+      peers.splice(peers.indexOf(source), 1);
+      peers.splice(to, 0, source);
+      indices.forEach((i, j) => {
+        sec.demands[i] = peers[j];
+      });
+      summary = "调整多机任务顺序";
+      break;
+    }
     case "weekly.meeting.adjust": {
       negotiateOnly();
       if (!Array.isArray(a.items) || !a.items.length || a.items.length > 200) fail("请填写调整内容");

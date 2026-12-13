@@ -205,6 +205,56 @@ test("high priority and continuous slots, overage vs unfulfilled machine hours, 
   assert.equal(out.bookings.length, 24);
   assert.ok(out.bookings.every((b) => b.priority === "high" && !b.resourceId.startsWith("server-12")));
 });
+test("same-slot order decides who fits across both overnight slots, including when all are high", () => {
+  const slotIds = ["1-晚上", "1-凌晨"];
+  const saved = act(meetingDemo(now, true), "save", {
+    items: ["RL1", "VLLM", "生态"].map((title, i) => ({
+      groupId: ["g2", "g6", "g8"][i], title, desired: i === 1 ? 16 : 8, operator: { name: "甲" }, slotIds,
+    })),
+  });
+  const ready = act(saved, "negotiate");
+  const [rl, vllm, eco] = multi(ready).demands.slice(-3);
+  // Remove the existing demo task in the early-morning slot.
+  const base = act(ready, "remove", { id: multi(ready).demands.find((d) => d.title === "图文对齐")!.id });
+  const high = act(base, "adjust", { items: [rl, vllm, eco].map(({ id }) => ({ id, high: true })) });
+  for (const s of [base, high]) {
+    const reorder = (x: State, slotId: string) =>
+      act(x, "reorder", { id: eco.id, targetId: vllm.id, slotId, editRevision: x.revision });
+    assert.equal(preview(s).assignments.has(eco.id), false);
+    const out = reorder(s, slotIds[1]);
+    const { assignments, slots, totals } = preview(out);
+    for (const slot of slots.filter((t) => slotIds.includes(t.slot.id))) {
+      assert.deepEqual(slot.pending.map((d) => d.id), [rl.id, eco.id, vllm.id]);
+      assert.equal(slot.requested, 32);
+      assert.equal(slot.capacity, 24);
+    }
+    assert.equal(assignments.get(rl.id)?.length, 8);
+    assert.equal(assignments.get(eco.id)?.length, 8);
+    assert.equal(assignments.has(vllm.id), false);
+    assert.deepEqual(totals.get("g8"), { requested: 96, allocated: 96, published: 0 });
+    assert.deepEqual(multi(reorder(out, slotIds[0])).demands, multi(s).demands);
+    assert.throws(() => publish(out, [vllm.id]), { status: 409 });
+    const published = publish(out, [rl.id, eco.id]);
+    const live = preview(published).live.get(eco.id)!;
+    assert.equal(live.length, 16);
+    assert.equal(new Set(live.map((b) => b.resourceId)).size, 8);
+    assert.ok(live.every((b) => b.priority === (s === high ? "high" : "normal")));
+    assert.throws(() => reorder(published, slotIds[0]), { status: 409 });
+  }
+});
+test("ranking is restricted to administrators negotiating two editable peers in the same future slot", () => {
+  const s = meetingDemo(now);
+  const [first, high, wait, other] = multi(s).demands;
+  const move = { id: wait.id, targetId: first.id, slotId: "0-晚上", editRevision: s.revision };
+  assert.throws(() => act(s, "reorder", move, demoContact), { status: 403 });
+  assert.throws(() => act(s, "reorder", { ...move, targetId: high.id }), /高优/);
+  assert.throws(() => act(s, "reorder", { ...move, targetId: other.id }), /同一时段/);
+  assert.throws(() => act(s, "reorder", { ...move, editRevision: s.revision - 1 }), { status: 409 });
+  assert.throws(() => act(meetingDemo(now, true), "reorder", { ...move, editRevision: undefined }), /请先开始协商/);
+  assert.throws(() => mutate(s, demoAdmin, {
+    type: "weekly.meeting.reorder", section: "multi", planId: current(s).id, ...move,
+  }, "2026-12-14T14:00:00.000Z"), /时段已开始/);
+});
 test("partial publication is additive, stale, repeated and mixed-invalid batches cannot write", () => {
   const s = meetingDemo(now),
     [a, b, c] = multi(s).demands;
@@ -351,7 +401,7 @@ test("five racks: 01 independent, 32 routine servers, only 24 can be overlaid, d
   const guaranteed = (s: State) => s.bookings.filter((b) => b.resourceId.startsWith("server-12"));
   assert.deepEqual(guaranteed(out), guaranteed(base));
 });
-test("D1 reload keeps routine plus partial multi requests and rejects a stale publish", async () => {
+test("D1 reload keeps routine, draft order and partial multi requests and rejects a stale publish", async () => {
   const mf = new Miniflare({
     modules: true,
     script: 'export default {fetch(){return new Response("ok")}}',
@@ -367,12 +417,17 @@ test("D1 reload keeps routine plus partial multi requests and rejects a stale pu
           .filter((x) => x.trim())
           .map((sql) => db.prepare(sql)),
       );
-    const s = meetingDemo(now),
-      before = await loadState(db),
-      init = day(s);
+    const s = meetingDemo(now);
+    const [first, high, wait] = multi(s).demands;
+    const before = await loadState(db);
+    const init = day(act(s, "reorder", {
+      id: wait.id, targetId: first.id, slotId: "0-晚上", editRevision: s.revision,
+    }));
     await saveState(db, before, init);
-    const reloaded = await loadState(db),
-      out = publish(reloaded, [multi(s).demands[1].id]);
+    const reloaded = await loadState(db);
+    assert.ok(preview(reloaded).assignments.has(wait.id));
+    assert.ok(!preview(reloaded).assignments.has(first.id));
+    const out = publish(reloaded, [high.id]);
     await saveState(db, reloaded, out);
     assert.equal(preview(await loadState(db)).totals.get("g3")?.published, 144);
     await assert.rejects(saveState(db, reloaded, out), /数据刚刚/);
