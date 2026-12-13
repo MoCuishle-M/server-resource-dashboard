@@ -6,7 +6,7 @@ import { resourceStatusLabels } from "@/lib/resource-policy";
 import { resourceSearch } from "@/lib/resource-search";
 import ResourceTypeFilter from "./resource-type-filter";
 import ListPagination, { useListPagination } from "./list-pagination";
-import { calendarRange, customRange, isDedicatedBooking, layoutBookings, layoutGroupAvailability, layoutTimeBlocks, shiftDate, timelineTicks, type TimelineRange } from "@/lib/schedule";
+import { calendarRange, customRange, isDedicatedBooking, layoutBookings, layoutGroupAvailability, layoutTimeBlocks, ordinarySummaryRange, shiftDate, timelineTicks, type TimelineRange } from "@/lib/schedule";
 import type { Actor, Booking, Group, Resource, ResourceTimeBlock, UsageRequest, WeeklyPlan } from "@/lib/types";
 import { availableMoveTarget, compatibleMoveTarget, movableBooking, previewScheduleMoves, type ScheduleMove } from "@/lib/schedule-move";
 import { timeBlockTitle } from "@/lib/resource-time-blocks";
@@ -227,6 +227,8 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const [error, setError] = useState("");
   const range = useMemo(() => mode === "range" ? applied : calendarRange(date, mode), [mode, date, applied]);
   useEffect(() => { onRangeChange(range); }, [onRangeChange, range]);
+  const excelHandover = weeklyPlans.some(p => p.v3?.published && p.endAt && p.endAt > now && p.weekStart <= chinaDate(new Date(now)));
+  const summaryRange = ordinarySummaryRange(range, now, excelHandover ? 14 : 12);
   const ticks = timelineTicks(range);
   const span = Date.parse(range.endAt) - Date.parse(range.startAt);
   const groupName = (id: string) => groups.find(g => g.id === id)?.name ?? "历史团队";
@@ -241,18 +243,27 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     return { label, status, isBlocked: blocked.length > 0 };
   }
   const matchesSearch = resourceSearch(search);
+  const resourceTypeRank = (type: string) => {
+    const value = type.trim().toLowerCase();
+    if (value.includes("910c")) return 0;
+    if (value.includes("绿区")) return 1;
+    if (value.includes("蓝区")) return 2;
+    return 3;
+  };
   const allRacks = groupByRack(resources, resource => resource);
   const inactiveRacks = new Set([...allRacks]
     .filter(([, members]) => members[0].rack?.trim() && members.every(resource => resource.status === "unavailable"))
     .map(([key]) => key));
   const scheduleResources = resources.filter(resource => !inactiveRacks.has(rackKey(resource)));
-  const resourceTypes = [...new Set(scheduleResources.map(r => r.type))];
+  const resourceTypes = [...new Set(scheduleResources.map(r => r.type))]
+    .sort((a, b) => resourceTypeRank(a) - resourceTypeRank(b) || groupOrder.compare(a, b));
   const resourceRows = scheduleResources.filter(r => matchesSearch(r) && (types === null || types.includes(r.type))
     && (!family || (r.family || "unset") === family) && (!zone || (r.zone || "unset") === zone))
     .map(resource => {
       const { bars } = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range);
       const regular = new Map<string, Booking[]>();
-      for (const { booking } of bars) {
+      const summaryBars = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), summaryRange).bars;
+      for (const { booking } of summaryBars) {
         if (isDedicatedBooking(booking) || editing && requestById.has(booking.requestId)) continue;
         const entries = regular.get(booking.groupId);
         if (entries) entries.push(booking);
@@ -267,7 +278,17 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
       };
     })
     .filter(row => !group || row.regular.size > 0 || row.elevated.length > 0);
-  const byRack = groupByRack(resourceRows, row => row.resource);
+  const sortedResourceRows = resourceRows.sort((a, b) => {
+    const x = a.resource;
+    const y = b.resource;
+    const typeRank = resourceTypeRank(x.type) - resourceTypeRank(y.type);
+    if (typeRank) return typeRank;
+    const zoneRank = (x.zone === "green" ? 0 : x.zone === "blue" ? 1 : 2)
+      - (y.zone === "green" ? 0 : y.zone === "blue" ? 1 : 2);
+    if (zoneRank) return zoneRank;
+    return groupOrder.compare(`${x.family ?? ""}/${x.rack ?? ""}/${x.ip}`, `${y.family ?? ""}/${y.rack ?? ""}/${y.ip}`);
+  });
+  const byRack = groupByRack(sortedResourceRows, row => row.resource);
   const pagination = useListPagination([...byRack.values()].flat(), "schedule-page-size-v1",
     JSON.stringify([search, types, group, family, zone, range.startAt, range.endAt]));
   const pageRacks = groupByRack(pagination.rows, row => row.resource);
@@ -284,7 +305,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     <div className="section-heading schedule-heading">
       <div>
         <h2>资源时间线</h2>
-        <p>{group ? "已选择使用组：绿色表示该组普通时段可用，灰色表示不可用。其他组的多机任务占用和停用时段也会计入不可用区间。" : "「使用组」显示所选日期内的常态安排。右侧显示多机、高优、紧急排期和时段标记，同级重叠时分行。未被临时占用或停用的时段按常态安排使用。"}点击 IP 或组名可查看详情。</p>
+        <p>{group ? "已选择使用组：绿色表示该组普通时段可用，灰色表示不可用。其他组的多机任务占用和停用时段也会计入不可用区间。" : "「使用组」显示常态安排；当前范围在周一12:00前显示上周，12:00起显示本周。历史及其他日期按所选范围显示。右侧显示多机、高优、紧急排期和时段标记，同级重叠时分行。未被临时占用或停用的时段按常态安排使用。"}点击 IP 或组名可查看详情。</p>
       </div>
       {moveContext && !editing && <button type="button" className="button" onClick={() => setMoveRevision(moveContext.revision)}>批量调整排期</button>}
       <div className="schedule-modes" aria-label="排期查看方式">

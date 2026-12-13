@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, check } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, check, primaryKey } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 export const meta = sqliteTable("meta", {
   id: text("id").primaryKey(),
@@ -63,3 +63,10 @@ export const npuLatest = sqliteTable("npu_latest", {
   sampledAt: integer("sampled_at").notNull(),
   cards: text("cards").notNull(),
 });
+export const weeklySyncReceipts = sqliteTable("weekly_sync_receipts", {
+  planId: text("plan_id").notNull(),
+  resourceId: text("resource_id").notNull(),
+  draftId: text("draft_id").notNull(),
+  state: text("state").notNull(),
+  checkedAt: text("checked_at").notNull(),
+}, t => [primaryKey({ columns: [t.planId, t.resourceId] })]);

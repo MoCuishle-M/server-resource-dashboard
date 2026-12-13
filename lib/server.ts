@@ -58,8 +58,8 @@ export async function act(request: Request) {
   if (!request.headers.get("content-type")?.startsWith("application/json"))
     throw new DomainError(415, "请使用JSON请求");
   const raw = await request.text();
-  if (raw.length > 300000)
-    throw new DomainError(413, "提交内容过大，请分批导入");
+  if (raw.length > 1200000)
+    throw new DomainError(413, "提交内容过大");
   let a: Action;
   try {
     a = JSON.parse(raw);
@@ -73,6 +73,8 @@ export async function act(request: Request) {
     typeof a.type !== "string"
   )
     throw new DomainError(400, "请求格式不正确");
+  if (raw.length > 300000 && a.type !== "weekly.v3.import")
+    throw new DomainError(413, "提交内容过大，请分批导入");
   const c = await context();
   if (!c.actor.userId) throw new DomainError(401, "请先登录");
   if (a.revision !== c.s.revision)

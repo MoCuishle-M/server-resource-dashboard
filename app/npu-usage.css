@@ -27,6 +27,7 @@
 .npu-table-wrap { overflow-x: auto; max-width: 100%; }
 .npu-table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .npu-table th, .npu-table td { padding: 9px 10px; text-align: left; border-bottom: 1px solid #e8eef2; }
+.npu-table .npu-machine-name { width: 1%; }
 .npu-table thead, .npu-selected { background: #edf6f6; }
 .npu-table td { font-variant-numeric: tabular-nums; }
 .npu-machine-scroll {

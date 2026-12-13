@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 mkdirSync(".sites-runtime/tests", { recursive: true });
-for (const name of ["domain", "repository", "bulk-import", "schedule", "schedule-move", "resource-search", "settings", "audit-search", "lingshu", "resource-visibility", "request-draft", "request-assignment", "request-priority", "fault-extension", "resource-time-blocks", "weekly", "weekly-table", "weekly-workspace", "npu-usage", "npu-live"])
+for (const name of ["domain", "repository", "bulk-import", "schedule", "schedule-move", "resource-search", "settings", "audit-search", "lingshu", "resource-visibility", "request-draft", "request-assignment", "request-priority", "fault-extension", "resource-time-blocks", "weekly", "weekly-table", "weekly-workspace", "weekly-excel", "npu-usage", "npu-live"])
   await build({
     entryPoints: [`tests/${name}.test.ts`],
     bundle: true,
@@ -16,6 +16,7 @@ const result = spawnSync(
   [
     "--test",
     ".sites-runtime/tests/weekly-workspace.test.mjs",
+    ".sites-runtime/tests/weekly-excel.test.mjs",
     ".sites-runtime/tests/domain.test.mjs",
     ".sites-runtime/tests/repository.test.mjs",
     ".sites-runtime/tests/bulk-import.test.mjs",

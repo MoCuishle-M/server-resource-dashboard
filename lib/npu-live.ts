@@ -1,7 +1,7 @@
 import { DomainError } from "./domain";
 import { dedicatedBooking, layoutGroupAvailability, shiftDate } from "./schedule";
 import { minuteMs, type NpuCard, type NpuDay, type NpuLatest } from "./npu-usage";
-import { canViewNpuFleet, canViewNpuUsage } from "./resource-policy";
+import { canViewNpuFleet, canViewNpuUsage, isResourceHidden } from "./resource-policy";
 import type { Actor, Booking, Resource, State } from "./types";
 
 const date = (at: number) => new Date(at + 8 * 60 * minuteMs).toISOString().slice(0, 10);
@@ -172,7 +172,7 @@ export type FleetSnapshot = { at: number; expected: number; cards: Pick<NpuCard,
 export async function readFleetSnapshots(db: D1Database, state: State, actor: Actor) {
   if (!canViewNpuFleet(actor)) throw new DomainError(403, "当前账号无权查看服务器与卡状态");
   const visible = new Set(state.resources.filter(resource => liveLocation(resource) &&
-    !resource.deleted && !resource.hidden && resource.ip.trim()).map(resource => resource.id));
+    !resource.deleted && !resource.hidden && resource.ip.trim() && !isResourceHidden(resource, actor)).map(resource => resource.id));
   const {results} = await db.prepare("SELECT resource_id, expected, sampled_at, cards FROM npu_latest")
     .all<{resource_id: string; expected: number; sampled_at: number; cards: string}>();
   return results.filter(row => visible.has(row.resource_id)).map(row => ({
