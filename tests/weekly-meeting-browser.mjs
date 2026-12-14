@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import ExcelJS from "exceljs";
 import { chromium, expect } from "playwright/test";
 const base = process.env.BASE_URL || "http://127.0.0.1:5173";
 const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome" });
@@ -84,8 +85,10 @@ try {
   await expect(btn("常占机器：09柜，共8台")).toBeVisible();
   await btn("新建周计划").click();
   await expect(modal).toContainText(/12:00 至 .*12:00/);
-  await expect(page.getByLabel("柜 09 用途")).toHaveValue("reserved");
-  await expect(page.getByLabel("柜 12 用途")).toHaveValue("normal");
+  // On Mondays the first unplanned week precedes the demo week. Never inherit a future configuration.
+  const laterWeek = (await modal.getByLabel("周一日期").inputValue()) > (await picker.inputValue());
+  await expect(page.getByLabel("柜 09 用途")).toHaveValue(laterWeek ? "reserved" : "normal");
+  await expect(page.getByLabel("柜 12 用途")).toHaveValue(laterWeek ? "normal" : "reserved");
   await btn("取消").click();
   await page.reload();
   await btn("多机任务").click();
@@ -449,8 +452,14 @@ try {
   await page.route("**/api/state", (route) => route.fulfill(response()));
   await page.route("**/api/npu-live/fleet", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/action", (route) => {
-    state = mutate(state, actor, route.request().postDataJSON(), now);
-    return route.fulfill(response());
+    const action = route.request().postDataJSON();
+    try {
+      state = mutate(state, actor, action, now);
+      return route.fulfill(response());
+    } catch (error) {
+      console.error(`${action.type}: ${error.message}`);
+      return route.fulfill({ status: error.status ?? 500, json: { error: error.message } });
+    }
   });
   await page.setViewportSize({ width: 1354, height: 1253 });
   const openWeekly = async () => {
@@ -459,6 +468,9 @@ try {
     await expectSingleEntry();
     await expect(picker.locator("option")).toHaveText(["2026-12-14 周"]);
   };
+  const oldState = structuredClone(state);
+  state.resources.push({ ...state.resources[0], id: "gb1", name: "A3裸机样例", type: "8卡",
+    rack: "A3样例", ip: "192.0.2.90", zone: "green", family: "A3", accessMode: "bare" });
   await openWeekly();
   await btn("新建周计划").click();
   await expect(modal.getByLabel("周一日期")).toHaveValue("2026-12-21");
@@ -468,6 +480,9 @@ try {
   await btn("设置分配范围").click();
   await expect(modal.getByLabel("周一日期")).toBeDisabled();
   await expect(modal).toContainText("12:00 至 2026/12/21 12:00");
+  await modal.locator("summary").filter({ hasText: "绿区 A3 裸机" }).click();
+  await modal.getByRole("checkbox", { name: "A3裸机样例" }).check();
+  await modal.getByLabel(/A3裸机样例可用卡数/).fill("8");
   await btn("开始收集").click();
   await expect(current).toHaveText("1填写中");
   await expect(page.locator(".wm-progress li")).toHaveCount(3);
@@ -483,17 +498,116 @@ try {
   await btn("多机任务").click();
   await expect(btn("填写需求")).toBeVisible();
   await expect(page.locator(".wm-slot")).toHaveCount(23);
+  await btn(/^绿区 A3 裸机/).click();
+  await expect(page.locator(".wm-slot")).toHaveCount(16);
+  const sundaySlots = await page.locator(".wm-day").last().locator(".wm-slot").evaluateAll(nodes =>
+    nodes.map(node => node.getBoundingClientRect()).sort((a, b) => a.top - b.top).map(r => [r.top, r.bottom]));
+  expect(sundaySlots).toHaveLength(4);
+  expect(sundaySlots.every(([top], i) => !i || sundaySlots[i - 1][1] <= top)).toBe(true);
+  await btn("填写需求").click();
+  await modal.getByLabel("所需卡数").fill("8");
+  await modal.getByLabel("使用人").fill("测试用户");
+  await modal.getByLabel("任务详情").fill("绿区训练验证");
+  await modal.locator(".wm-times button").first().click();
+  await btn("保存需求").click();
+  await expect(page.locator(".wm-chip")).toContainText("绿区训练验证");
   actor = demoAdmin;
   await openWeekly();
   await expect(page.locator(".wm-routine")).toContainText("本组常态需求");
+  await btn("多机任务").click();
+  await btn(/^绿区 A3 裸机/).click();
+  await btn("开始协商").click();
+  await btn("核对发布 · 1").click();
+  await expect(modal).toContainText("8 卡");
+  await btn("确认发布").click();
+  await expect(modal).toHaveCount(0);
+  expect(state.bookings.filter(b => b.status === "scheduled").map(b => b.resourceId)).toEqual(["gb1"]);
+  await expect(btn("导出 Excel")).toHaveCount(0);
+  console.log("PASS: one online entry for blue and green, admin setup, contact intake and direct publication");
+
+  // An old Excel week already collecting requests can finish without re-entering it.
+  state = mutate(oldState, actor, { type: "weekly.v3.startIntake", planId: id }, now);
+  state = mutate(state, actor, { type: "weekly.v3.intakeSetup", planId: id,
+    setup: { poolId: "blue-a5", kind: "day", resources: ["server-02-0"] } }, now);
+  await openWeekly();
+  await btn("设置分配范围").click();
+  await expect(modal).toContainText("白天合计 1 台");
+  await expect(btn("确认范围并开始在线收集")).toBeVisible();
+  await btn("取消").click();
+  state = mutate(state, demoContact, { type: "weekly.v3.demand", planId: id,
+    demand: { poolId: "blue-a5", kind: "day", quantity: 1, purpose: "本组常态需求" } }, now);
+  await openWeekly();
+  const machineCheckbox = modal.getByRole("checkbox", { name: /演示柜02-CPU1 192/ });
+  await btn("蓝区 A5 多机使用").click();
+  await btn("设置参与服务器").click();
+  await machineCheckbox.check();
+  await modal.getByLabel("演示柜02-CPU1卡数", { exact: true }).fill("8");
+  await btn("保存参与服务器").click();
+  expect(state.weeklyPlans).toHaveLength(2);
+  expect(state.weeklyPlans[1].id).toBe(id);
+  actor = demoContact;
+  await openWeekly();
+  await expect(btn("新建周计划")).toHaveCount(0);
+  await expect(page.locator(".weekly-intake-content")).toContainText("本组常态需求");
+  await btn("蓝区 A5 多机使用").click();
+  await btn("填写诉求").click();
+  await modal.getByLabel("所需卡数").fill("8");
+  await modal.getByLabel("使用事项").fill("多机训练验证");
+  await modal.getByLabel("特殊时间或使用要求").fill("晚上到次日凌晨连续跑完");
+  await modal.getByRole("checkbox").nth(1).check();
+  await modal.getByRole("checkbox").nth(2).check();
+  await btn("保存诉求").click();
+  await expect(page.locator(".weekly-intake-content")).toContainText("晚上到次日凌晨连续跑完");
+  actor = demoAdmin;
+  await openWeekly();
+  await expect(page.locator(".weekly-intake-content")).toContainText("本组常态需求");
+  await page.getByRole("spinbutton", { name: /实际台数/ }).fill("1");
+  await btn("保存").click();
+  await btn("蓝区 A5 多机使用").click();
+  await page.getByRole("checkbox", { name: "优先满足" }).click();
+  await expect(page.getByRole("checkbox", { name: "优先满足" })).toBeChecked();
+  await btn("结束收集").click();
+  const saving = page.waitForEvent("download");
+  await btn("导出 Excel").click();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(await (await saving).path());
+  await expect(page.locator(".weekly-intake")).toContainText("Excel 编排中");
+  const [regularDemand, multiDemand] = state.weeklyPlans[1].v3.demands;
+  const detail = workbook.getWorksheet("分配明细");
+  detail.addRow(["常态", "server-02-0", regularDemand.groupId, regularDemand.id, "", ""]);
+  detail.addRow(["多机", "server-02-0", multiDemand.groupId, multiDemand.id, "2026-12-14 22:00", "2026-12-15 01:00"]);
+  await btn("前往使用排期").click();
+  await btn("排期导入").click();
+  await modal.getByLabel("已复核的 Excel 排期").setInputFiles({
+    name: "复核排期.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
+  });
+  await expect(modal).toContainText("导入预览");
+  await btn("保存核对稿").click();
+  await expect(modal).toContainText("已保存的核对稿");
+  await btn("确认导入正式排期").click();
+  await expect(modal).toHaveCount(0);
+  await btn("每周需求与排期").click();
+  await expect(picker).toHaveCount(0);
+  await btn("查看历史周次").click();
+  await expect(page.locator(".weekly-intake")).toContainText("等待管理员同步本周排期简表");
+  await btn("排期同步").click();
+  await expect(page.getByRole("heading", { name: "蓝区 A5 常态占用简表" })).toBeVisible();
+  await btn("蓝区 A5 多机使用").click();
+  await expect(page.locator(".intake-matrix td.intake-priority")).toHaveCount(2);
+  await expect(page.locator(".intake-matrix td.intake-priority").first()).toContainText("多机训练验证");
+  await page.setViewportSize({ width: 508, height: 850 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.setViewportSize({ width: 1354, height: 1253 });
   await btn("新建周计划").click();
   await btn("开始收集").click();
   await expect(picker).toHaveValue("2026-12-21");
-  await expect(page.locator(".wm-routine")).not.toContainText("本组常态需求");
+  await expect(page.locator(".wm-routine")).toBeVisible();
+  await expect(btn("导出 Excel")).toHaveCount(0);
   await picker.selectOption("2026-12-14");
-  await expect(page.locator(".wm-routine")).toContainText("本组常态需求");
+  await expect(page.getByRole("heading", { name: "蓝区 A5 常态占用简表" })).toBeVisible();
   expect(errors).toEqual([]);
-  console.log("PASS: one active week picker, reuse without duplicate, admin and contact three-stage flow");
+  console.log("PASS: blank week reuse, contact intake, priority, Excel upload in schedule, summary sync and week navigation");
 } finally {
   await browser.close();
 }

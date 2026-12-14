@@ -82,7 +82,12 @@ import { bookingAvailability, displayBookings } from "@/lib/priority";
 import RequestAssignmentForm from "./request-assignment-form";
 import RequestPriorityForm from "./request-priority-form";
 import RequestExtensionForm from "./request-extension-form";
+import WeeklyPlanning from "./weekly-workspace";
+import WeeklyAllocation from "./weekly-allocation";
+import type { WeeklySectionName } from "@/lib/types";
 import WeeklyMeeting from "./weekly-meeting";
+import { canImportSchedule } from "@/lib/weekly-meeting";
+import ScheduleWorkbookImport from "./schedule-workbook-import";
 import { meetingDemo } from "@/lib/meeting-demo";
 import { extensionResourceIds } from "@/lib/request-extension";
 import { activeDialog, FeedbackContext, OperationFeedback, type OperationNotice } from "./operation-feedback";
@@ -284,7 +289,10 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     [toast, setToast] = useState<OperationNotice | null>(null);
   const s = stored && demo ? { ...serializePublic(stored, stored.actor, stored.now, stored.adminConfigured), demo: true } : stored;
   const [weeklyDirty, setWeeklyDirty] = useState(false);
+  const [weeklyView, setWeeklyView] = useState<"meeting" | "legacy" | "legacy-allocation">("meeting");
+  const [weeklyContext, setWeeklyContext] = useState<{ planId?: string; section: WeeklySectionName }>({ section: "day" });
   const [scheduleRange, setScheduleRange] = useState<TimelineRange>();
+  const [scheduleImport, setScheduleImport] = useState(false);
   const [search, setSearch] = useState(""),
     [typeFilter, setTypeFilter] = useState<string[] | null>(null),
     [modeFilter, setModeFilter] = useState(""),
@@ -1072,7 +1080,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
           </div>
         </div>
         <main>
-          <div className={`page-heading${view === "weekly" ? " compact-allocation-heading" : ""}`}>
+          <div className={`page-heading${view === "weekly" && weeklyView === "meeting" ? " compact-allocation-heading" : ""}`}>
             <div>
               <div className="eyebrow">SERVER RESOURCE MANAGEMENT</div>
               <h1>
@@ -1088,6 +1096,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 {chinaDate()}
                 <span>UTC+8</span>
               </span>
+              {s && admin && view === "schedule" && s.weeklyPlans.some(p => canImportSchedule(p, s.now)) && <button className="button" onClick={() => setScheduleImport(true)}>排期导入</button>}
               {canApply && view !== "weekly" && <button className="button primary" onClick={() => openRequest([], view === "schedule" ? scheduleRange : undefined)}>
                 <Plus size={17} />
                 申请资源
@@ -1126,14 +1135,30 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 </section>}
                 {view === "settings" && admin && <AdminSettings state={s} busy={busy} onAction={run} />}
                 {view === "npu-usage" && showNpuUsage && <NpuUsage state={s} demo={demo} />}
-                {view === "weekly" && canApply && (
-                  <WeeklyMeeting key={`${actor.userId}/${actor.role}/${actor.groupId}`} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} />
-                )}
+                {view === "weekly" && canApply && weeklyView === "meeting" && <>
+                  <WeeklyMeeting key={`${actor.userId}/${actor.role}/${actor.groupId}`} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} openSchedule={() => navigate("schedule")} />
+                  {s.weeklyPlans.some(p => !p.v2 && !p.v3) && <button className="text-button" disabled={weeklyDirty} onClick={() => setWeeklyView("legacy")}>查看旧版历史</button>}
+                </>}
                 {view === "weekly" && !canApply && (
                   <section className="panel workspace-hub">
                     <div><h2>组接口人认证</h2><p>认证通过后，可查看周排期，并在收集期间填写和编辑本组诉求。</p></div>
                     <button className="button" onClick={() => setModal("identity")}>查看认证状态</button>
                   </section>
+                )}
+                {view === "weekly" && canApply && weeklyView === "legacy" && <>
+                  <button className="button" disabled={weeklyDirty} onClick={() => setWeeklyView("meeting")}>返回每周需求与排期</button>
+                  <WeeklyPlanning state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} historyOnly {...weeklyContext}
+                    onSelect={(planId, section) => setWeeklyContext({ planId, section })}
+                    onOpenAllocation={(planId, section) => { setWeeklyContext({ planId, section }); setWeeklyView("legacy-allocation"); }} />
+                </>}
+                {view === "weekly" && canApply && weeklyView === "legacy-allocation" && (
+                  <WeeklyAllocation state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} {...weeklyContext}
+                    onSelect={(planId, section) => setWeeklyContext({ planId, section })}
+                    onBack={(planId, section) => {
+                      if (weeklyDirty && !window.confirm("返回周计划将放弃尚未保存的表格修改，是否继续？")) return;
+                      setWeeklyContext({ planId, section });
+                      setWeeklyView("legacy");
+                    }} />
                 )}
                 {view === "overview" && (
                   <>
@@ -1423,6 +1448,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                     <ListPagination pagination={resourcePagination} label="资源清单" bottom />
                   </section>
                 )}
+                {view === "schedule" && admin && scheduleImport && <ScheduleWorkbookImport s={s} busy={busy} run={run} close={() => setScheduleImport(false)} />}
                 {view === "schedule" && (
                   <ScheduleTimeline
                     resources={resources}

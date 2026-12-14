@@ -6,6 +6,86 @@
   --wm-muted: #657588;
   font-size: calc(11px * var(--font-scale, 1.3));
 }
+.weekly-intake,
+.intake-form {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.weekly-intake-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.weekly-intake-head p,
+.weekly-intake-content p {
+  margin-block: 4px;
+}
+.weekly-intake .weekly-grid td {
+  vertical-align: top;
+}
+.weekly-intake .weekly-grid small {
+  display: block;
+  margin-top: 3px;
+}
+.intake-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.weekly-intake .weekly-grid td.intake-priority {
+  background: #ffe2aa;
+  color: #553509;
+}
+.intake-inline,
+.intake-machine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.intake-inline input,
+.intake-machine input[type="number"] {
+  width: 82px;
+}
+.intake-slots,
+.intake-racks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  gap: 10px;
+}
+.intake-slots fieldset,
+.intake-racks fieldset {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid #c5d2e2;
+  border-radius: 6px;
+}
+.intake-slots label,
+.intake-machine label {
+  padding-block: 3px;
+}
+.intake-racks {
+  max-height: 52vh;
+  overflow-y: auto;
+}
+.intake-matrix th,
+.intake-matrix td {
+  min-width: 150px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.intake-matrix tr > :first-child:is(th) {
+  min-width: 125px;
+}
+.intake-import-rows {
+  max-height: 45vh;
+  overflow: auto;
+}
 .wm .panel {
   margin: 0;
   min-width: 0;
@@ -912,3 +992,11 @@
     gap: 6px;
   }
 }
+
+.wm-pools { margin: 12px 16px 0; flex-wrap: wrap; }
+.wm-green { margin: 12px 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.wm-green summary { font-weight: 600; cursor: pointer; }
+.wm-green .wm-line { margin: 8px 0; }
+.wm-green-grid { display: grid; gap: 6px 14px; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); }
+.wm-green-grid > div, .wm-green-grid label { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.wm-green-grid input[type="number"] { width: 68px; margin-left: auto; flex-shrink: 0; }

@@ -1,4 +1,5 @@
-import type { Action, Actor, State, WeeklyPlan, WeeklySectionName, WorkspaceDemand, WorkspaceSection } from "./types";
+import type { Action, Actor, GreenMachine, MeetingPool, State, WeeklyPlan, WeeklySectionName, WorkspaceDemand, WorkspaceSection } from "./types";
+import { intakePoolOf } from "./weekly-intake";
 import { calendarRange } from "./schedule";
 import { blueA5, chinaStamp } from "./weekly-workspace";
 import {
@@ -7,6 +8,8 @@ import {
   editRoutineShares,
   meetingBounds,
   meetingGroups,
+  meetingPools,
+  poolSlots,
   meetingRoutine,
   meetingSlots,
   meetingStage,
@@ -38,8 +41,10 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       fail(label + "无效");
     return v;
   }
-  function count(v: unknown, min = 0) {
-    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > 200) fail("台数应为" + min + "至200的整数");
+  function count(v: unknown, min = 0, cards = false) {
+    const max = cards ? 32768 : 200;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max)
+      fail((cards ? "卡数" : "台数") + "应为" + min + "至" + max + "的整数");
     return v;
   }
   function config() {
@@ -47,14 +52,27 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       groups = list(a.groups, "参与组"),
       reservedRacks = list(a.reservedRacks, "常占柜");
     const pool = s.resources.filter((r) => resourceIds.includes(r.id) && blueA5(r));
+    const green: GreenMachine[] = [];
+    if (a.green !== undefined) {
+      if (!Array.isArray(a.green) || a.green.length > 500) fail("绿区机器清单无效");
+      for (const entry of a.green) {
+        const resource = s.resources.find(r => r.id === entry?.resourceId);
+        const poolId = resource && intakePoolOf(resource);
+        if (!resource || !poolId || poolId === "blue-a5" || resource.status !== "available" ||
+            green.some(m => m.resourceId === resource.id) || poolId !== entry.poolId)
+          fail("请选择可用且不重复的绿区 A3 机器");
+        if (!Number.isInteger(entry.cards) || entry.cards < 1 || entry.cards > 128) fail("可用卡数应为1至128的整数");
+        green.push({ resourceId: resource.id, poolId, cards: entry.cards });
+      }
+    }
     if (
-      !resourceIds.length ||
+      (!resourceIds.length && !green.length) ||
       pool.length !== resourceIds.length ||
       reservedRacks.some((rack) => !pool.some((r) => rackOf(r) === rack))
     )
       fail("请选择有效的蓝区 A5 裸机和常占柜");
     if (!groups.length || groups.some((id) => !meetingGroups(s).some((g) => g.id === id))) fail("请选择参与组");
-    return { resourceIds, groups, reservedRacks };
+    return { resourceIds, groups, reservedRacks, green };
   }
   if (a.type === "weekly.meeting.create" || a.type === "weekly.meeting.start") {
     manage();
@@ -69,10 +87,12 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     if (a.type === "weekly.meeting.start") {
       if (!existing || existing.id !== a.planId || a.editRevision !== s.revision || !canStartMeeting(s, existing, now))
         fail("该周已更新，请重新核对分配范围", 409);
+      if (Object.keys(existing.v3!.pools).length && a.confirmScope !== true)
+        fail("请确认已配置的机器范围", 409);
     } else if (existing) fail("该周已有计划，请打开已有计划", 409);
     const { startAt, endAt } = meetingBounds(weekStart);
     if (endAt <= now) fail("该周已结束");
-    const { resourceIds, groups, reservedRacks } = config();
+    const { resourceIds, groups, reservedRacks, green } = config();
     const fresh = (): WorkspaceSection => ({
       status: "collecting",
       demands: [],
@@ -96,7 +116,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       rows: [],
       v2: {
         version: 2,
-        meeting: { reservedRacks },
+        meeting: { reservedRacks, green },
         startAt,
         slots: meetingSlots(weekStart),
         participantGroupIds: groups,
@@ -111,7 +131,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     audit(existing ? "启用周会排期" : "创建周计划", "weekly", p.id, weekStart + " 周资源分配", existing ?? null, p);
     return;
   }
-  const p = s.weeklyPlans.find((x) => x.id === a.planId);
+  const p = s.weeklyPlans.find((x) => x.id === a.planId) ?? fail("周计划不存在", 404);
   if (!p?.v2?.meeting) fail("周计划不存在", 404);
   if (p.endAt! <= now) fail("本周已结束", 409);
   const w = p.v2,
@@ -119,6 +139,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
   if (a.editRevision !== undefined && a.editRevision !== s.revision) fail("排期已更新，请重新核对本次修改", 409);
   const part = a.section as WeeklySectionName;
   if (part !== "day" && part !== "multi") fail("排期类型无效");
+  if (part === "day" && !p.resourceIds?.length && a.type !== "weekly.meeting.config") fail("本周未开放白天分配");
   const sec = w.sections[part],
     multi = part === "multi";
   if (!admin && !w.participantGroupIds.includes(actor.groupId)) fail("本组未参与此次排期", 403);
@@ -129,10 +150,11 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     manage();
     if (stage === "collecting") fail("请先开始协商", 409);
   }
-  function slots(value: unknown) {
+  function slots(value: unknown, poolId: MeetingPool = "blue-a5") {
     const ids = list(value, "时段");
-    if (!consecutive(w.slots, ids)) fail("请选择相邻的开放时段");
-    const chosen = w.slots.filter((x) => ids.includes(x.id));
+    const times = poolSlots(p, poolId);
+    if (!consecutive(times, ids)) fail("请选择相邻的开放时段");
+    const chosen = times.filter((x) => ids.includes(x.id));
     if (chosen[0].startAt < now) fail("时段已开始，请重新选择", 409);
     return chosen.map((x) => x.id);
   }
@@ -154,12 +176,15 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     case "weekly.meeting.config": {
       manage();
       if (p.publishedAt) fail("已有发布结果，本周范围已固定", 409);
-      const { resourceIds, groups, reservedRacks } = config();
+      const { resourceIds, groups, reservedRacks, green } = config();
       if (Object.values(w.sections).some((x) => x.demands.some((d) => !groups.includes(d.groupId))))
         fail("请先处理退出组的需求");
       p.resourceIds = resourceIds;
       w.participantGroupIds = groups;
-      w.meeting = { ...w.meeting, reservedRacks };
+      w.meeting = { ...w.meeting, reservedRacks, green };
+      if ((!resourceIds.length && w.sections.day.demands.length) ||
+          w.sections.multi.demands.some(d => !meetingPools(p).includes(d.poolId ?? "blue-a5")))
+        fail("请先处理该资源池的需求");
       summary = "调整资源范围";
       break;
     }
@@ -179,8 +204,11 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
         if (!admin && groupId !== actor.groupId) fail("只能填写本组需求", 403);
         if (!w.participantGroupIds.includes(groupId) || (old && old.groupId !== groupId)) fail("使用组无效");
         if (!multi && sec.demands.some((x) => x.groupId === groupId && x !== old)) fail("每组只能有一份常态需求");
-        const desired = count(v.desired, multi ? 1 : 0);
-        const slotIds = multi ? slots(v.slotIds) : [];
+        const poolId = v.poolId ?? old?.poolId ?? "blue-a5";
+        if ((!multi && poolId !== "blue-a5") || (old && poolId !== (old.poolId ?? "blue-a5")) ||
+            !meetingPools(p).includes(poolId)) fail("资源池未开放或已变更");
+        const desired = count(v.desired, multi ? 1 : 0, poolId !== "blue-a5");
+        const slotIds = multi ? slots(v.slotIds, poolId) : [];
         const d: WorkspaceDemand = {
           id: old?.id ?? crypto.randomUUID(),
           groupId,
@@ -195,6 +223,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           applicantName: picking && old ? old.applicantName : actor.displayName,
         };
         if (multi) {
+          if (poolId !== "blue-a5") d.poolId = poolId;
           d.operator = { name: text(v.operator?.name, "使用人", 80) };
           d.taskTags = list(v.taskTags ?? [], "任务标签");
           if (d.taskTags.some((t) => !["开箱", "过点"].includes(t))) fail("任务标签无效");
@@ -251,8 +280,8 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       if (source === target || !source.slotIds.includes(slotId) || !target.slotIds.includes(slotId))
         fail("请选择同一时段内的两项任务");
       if (!!source.high !== !!target.high) fail("请先调整高优标记，再移动顺序");
-      slots(source.slotIds);
-      slots(target.slotIds);
+      slots(source.slotIds, source.poolId);
+      slots(target.slotIds, target.poolId);
       // Only reorder the positions occupied by peers in this slot. Other
       // priority tiers keep their tie-breaks even if stars change later.
       const indices = sec.demands.flatMap((d, i) =>
@@ -274,8 +303,9 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       for (const item of a.items) {
         const d = editable(item?.id);
         if (item.quantity !== undefined) {
-          const n = count(item.quantity);
-          if (multi && n > d.desired) fail("不能超过申请台数");
+          const cards = !!d.poolId && d.poolId !== "blue-a5";
+          const n = count(item.quantity, 0, cards);
+          if (multi && n > d.desired) fail(cards ? "不能超过申请卡数" : "不能超过申请台数");
           if (!multi && sec.allocations.some((x) => x.locked && x.demandId === d.id && x.resourceIds.length !== n))
             fail("请在编辑中同步调整手选机器");
           if (!multi && (w.meeting!.dayShares ?? []).filter((x) => x.groupIds.includes(d.groupId)).length > n)
@@ -283,7 +313,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           d.negotiated = n;
         }
         if (multi && item.slotIds !== undefined) {
-          d.slotIds = slots(item.slotIds);
+          d.slotIds = slots(item.slotIds, d.poolId);
           d.continuous = d.slotIds.length > 1;
         }
         if (multi && item.high !== undefined) d.high = item.high === true;

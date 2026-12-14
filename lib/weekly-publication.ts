@@ -1,7 +1,7 @@
 import type { Actor, State, UsageRequest, WeeklyPlan, WeeklyServerRow, WorkspaceDemand } from "./types";
 import type { TimelineRange } from "./schedule";
 import { overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
-import { isReserved, meetingMulti, meetingRoutine, routineIntervals } from "./weekly-meeting";
+import { isReserved, meetingMulti, meetingPools, meetingRoutine, routineIntervals } from "./weekly-meeting";
 
 type Fail = (msg: string, status?: number) => never;
 
@@ -121,12 +121,13 @@ function pauseRoutine(s: State, p: WeeklyPlan, id: string, slot: TimelineRange, 
 export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string, selected: string[], fail: Fail) {
   const w = p.v2!,
     multi = w.sections.multi;
-  const { assignments } = meetingMulti(s, p, now);
+  const pools = new Map(meetingPools(p).map(id => [id, meetingMulti(s, p, now, id)]));
+  const assignments = new Map([...pools.values()].flatMap(r => [...r.assignments]));
   if (!selected.length || selected.some((id) => !assignments.has(id)))
     fail("所选任务已发布、时段已开始或机器不足，请重新核对", 409);
   const snapshot = (multi.published ??= {
     publishedAt: now,
-    slots: structuredClone(w.slots),
+    slots: structuredClone([...pools.values()].flatMap(r => r.times)),
     demands: [],
     allocations: [],
     rows: [],
@@ -134,12 +135,12 @@ export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string,
   for (const d of multi.demands.filter((d) => selected.includes(d.id))) {
     const ids = assignments.get(d.id)!;
     d.publishedAt = now;
-    d.negotiated = ids.length;
+    d.negotiated ??= d.desired;
     snapshot.demands.push(structuredClone(d));
-    for (const slot of w.slots.filter((t) => d.slotIds.includes(t.id))) {
+    for (const slot of snapshot.slots.filter((t) => d.slotIds.includes(t.id))) {
       snapshot.allocations.push({ demandId: d.id, slotId: slot.id, resourceIds: ids.slice(), locked: true });
       for (const id of ids) {
-        pauseRoutine(s, p, id, slot, now, fail);
+        if (!d.poolId || d.poolId === "blue-a5") pauseRoutine(s, p, id, slot, now, fail);
         add(
           s,
           p,
@@ -189,7 +190,7 @@ export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string)
     source.title = q.purpose;
     return;
   }
-  const slot = snap.slots.find((t) => t.startAt === q.startAt && t.endAt === q.endAt);
+  const slot = snap.slots.find((t) => source.slotIds.includes(t.id) && t.startAt === q.startAt && t.endAt === q.endAt);
   const allocation = snap.allocations.find((a) => a.slotId === slot?.id && a.demandId === source.id);
   if (!slot || !allocation) return;
   const ids = allocation.resourceIds.filter((id) => q.resourceIds.includes(id));
@@ -203,7 +204,9 @@ export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string)
     title: q.purpose,
     continuous: false,
     slotIds: [slot.id],
-    negotiated: ids.length,
+    negotiated: source.poolId && source.poolId !== "blue-a5"
+      ? (w.meeting.green ?? []).filter(m => ids.includes(m.resourceId)).reduce((n, m) => n + m.cards, 0)
+      : ids.length,
   };
   q.weeklyDemandId = segment.id;
   snap.demands.push(segment);

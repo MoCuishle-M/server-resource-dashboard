@@ -2,18 +2,145 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { Miniflare } from "miniflare";
-import { emptyState, mutate, serializePublic } from "../lib/domain";
+import { activeBookings, emptyState, mutate, serializePublic } from "../lib/domain";
 import { loadState, saveState } from "../lib/repository";
 import { ordinarySummaryRange } from "../lib/schedule";
 import { authorizeServerSchedule, saveServerScheduleReceipts, serverScheduleProjection, weeklyHostStatus } from "../lib/server-schedule-sync";
 import { makeWeeklyDemandWorkbook, makeWeeklyExcelWorkbook, readWeeklyExcelWorkbook } from "../lib/weekly-excel-file";
 import { currentWeeklyWindowRules, parseWeeklyExcelTime, rackKey, validateWeeklyExcel, weeklyDayCapacity, weeklyDayShareCount, weeklyExcelRange, weeklyPoolOf, weeklyWindows } from "../lib/weekly-excel-plan";
 import type { Actor, Booking, Resource, UsageRequest, WeeklyExcelRow, WeeklyPoolId } from "../lib/types";
+import { intakeSlots, validateIntakeWorkbook } from "../lib/weekly-intake";
 
 const now = "2030-01-01T02:00:00.000Z", week = "2030-01-07";
 const admin: Actor = { role: "admin", userId: "admin", groupId: "", displayName: "管理员", email: "admin@example.test", employeeId: "" };
 const contact = (groupId: string): Actor => ({ ...admin, role: "contact", userId: groupId, groupId });
 const pools = ["blue-a5", "green-a5", "green-a3-bare", "green-a3-lingshu"] as const;
+
+test("intake uses the reference Beijing windows with Thursday night and Sunday early morning assigned to the correct day", () => {
+  const blue = intakeSlots(week, true), green = intakeSlots(week, false);
+  assert.equal(blue.length, 23);
+  assert.equal(green.length, 16);
+  assert.equal(blue.find(s => s.id === "2-19")?.startAt, "2030-01-09T11:00:00.000Z");
+  assert.equal(blue.find(s => s.id === "3-21")?.startAt, "2030-01-10T13:00:00.000Z");
+  assert.equal(blue.find(s => s.id === "5-14")?.endAt, "2030-01-12T11:00:00.000Z");
+  assert.equal(green.find(s => s.id === "5-14"), undefined);
+  assert.equal(green.at(-1)?.id, "6-24");
+  assert.equal(green.at(-1)?.endAt, "2030-01-14T01:00:00.000Z");
+});
+
+test("intake keeps concurrent demands separate and publishes official multi-machine overrides without cutting two-group routine use", async () => {
+  let s = fixture().state();
+  s.weeklyPlans = [];
+  const run = (type: string, fields = {}, actor = admin, at = now) => {
+    s = mutate(s, actor, { type: `weekly.v3.${type}`, planId: s.weeklyPlans[0]?.id, ...fields }, at);
+  };
+  run("create", { weekStart: week, workflow: "intake" });
+  for (const setup of [
+    { poolId: "blue-a5", kind: "day", resources: ["r-0-0"] },
+    { poolId: "blue-a5", kind: "multi", resources: ["r-0-0", "r-0-2"], cards: { "r-0-0": 8, "r-0-2": 16 } },
+    { poolId: "green-a3-bare", kind: "multi", resources: ["r-2-0"], cards: { "r-2-0": 8 } },
+    { poolId: "green-a3-lingshu", kind: "multi", resources: ["r-3-0"], cards: { "r-3-0": 8 } },
+  ]) run("intakeSetup", { setup });
+  assert.throws(() => run("intakeSetup", { setup: { poolId: "green-a5", kind: "multi", resources: [] } }), /排期类别/);
+  for (const groupId of ["g1", "g2"]) {
+    run("demand", { demand: { kind: "day", poolId: "blue-a5", quantity: 2, purpose: "常态开发" } }, contact(groupId));
+    const demandId = s.weeklyPlans[0].v3!.demands.at(-1)?.id;
+    assert.throws(() => run("review", { demandId, actual: 1 }, contact(groupId)), /管理员/);
+    run("review", { demandId, actual: 1 });
+  }
+  const demand = (poolId: string, purpose: string, slotIds: string[]) => ({
+    demand: { kind: "multi", poolId, user: "测试用户", purpose, quantity: 8, slotIds, timing: "可选连续两个时段" },
+  });
+  assert.throws(() => run("demand", demand("green-a3-bare", "午间非法诉求", ["0-12"]), contact("g3")), /有效的多机时段/);
+  run("demand", demand("blue-a5", "优先任务", ["0-21", "0-24"]), contact("g3"));
+  run("demand", demand("blue-a5", "第二任务", ["0-21"]), contact("g3"));
+  run("demand", demand("green-a3-bare", "裸机任务", ["0-24"]), contact("g2"));
+  run("demand", demand("green-a3-lingshu", "灵枢任务", ["6-24"]), contact("g2"));
+  const [a, b, prioritized, other, bare, platform] = s.weeklyPlans[0].v3!.demands;
+  run("review", { demandId: prioritized.id, priority: true });
+  assert.throws(() => run("syncSummary"), /使用排期/);
+  run("close");
+  const p = s.weeklyPlans[0];
+  const book = await makeWeeklyExcelWorkbook(s, p, now);
+  const sheet = book.getWorksheet("蓝区A5多机排期诉求")!;
+  assert.match(sheet.getCell("C4").text, /优先任务/);
+  assert.doesNotMatch(sheet.getCell("C4").text, /第二任务/);
+  assert.match(sheet.getCell("C5").text, /第二任务/);
+  const highlight = sheet.getCell("C4").fill;
+  assert.equal(highlight.type === "pattern" && highlight.fgColor?.argb, "FFFFE2AA");
+  function row(d: typeof a, resourceId: string, startAt = "", endAt = ""): WeeklyExcelRow {
+    return { kind: d.kind === "day" ? "regular" : "multi", demandId: d.id, resourceId, groupId: d.groupId, startAt, endAt };
+  }
+  const rows = [
+    row(a, "r-0-0"), row(b, "r-0-0"),
+    row(prioritized, "r-0-0", "2030-01-07 23:00", "2030-01-08 01:00"),
+    row(other, "r-0-2", "2030-01-07 21:00", "2030-01-07 23:00"),
+    row(bare, "r-2-0", "2030-01-08 00:00", "2030-01-08 02:00"),
+    row(platform, "r-3-0", "2030-01-14 00:00", "2030-01-14 02:00"),
+  ];
+  const collision = row(other, "r-0-0", "2030-01-07 23:00", "2030-01-08 00:00");
+  assert.match(validateIntakeWorkbook(s, p, [...rows, collision], now).issues.join(), /多机时段重叠/);
+  const details = book.getWorksheet("分配明细")!;
+  for (const row of rows) details.addRow([row.kind === "regular" ? "常态" : "多机", row.resourceId, row.groupId, row.demandId, row.startAt, row.endAt]);
+  const workbook = await readWeeklyExcelWorkbook(await book.xlsx.writeBuffer());
+  run("import", { workbook });
+  assert.equal(s.bookings.length, 0);
+  run("publish", { draftId: s.weeklyPlans[0].v3!.draft!.id });
+  const groups = (at: string) => activeBookings(s, at).filter(b => b.resourceId === "r-0-0").map(b => b.groupId).sort();
+  assert.deepEqual(groups("2030-01-07T14:59:59.999Z"), ["g1", "g2"]);
+  assert.deepEqual(groups("2030-01-07T15:00:00.000Z"), ["g3"]);
+  assert.deepEqual(groups("2030-01-07T17:00:00.000Z"), ["g1", "g2"]);
+  assert.equal(serializePublic(s, admin, now, true).weeklyPlans[0].v3?.summary, undefined);
+  run("syncSummary");
+  assert.equal(serializePublic(s, contact("g1"), now, true).weeklyPlans[0].v3?.summary?.multi.length, 4);
+  assert.equal(serializePublic(s, { ...admin, role: "visitor" }, now, true).weeklyPlans[0].v3?.summary, undefined);
+  const booking = s.bookings.find(b => b.weeklyUse === "multi" && b.resourceId === "r-0-0")!;
+  assert.equal(serverScheduleProjection(s, [booking.resourceId], now).bookings.find(b => b.id === booking.id)?.weeklyUse, "multi");
+  s = mutate(s, admin, { type: "request.cancel", id: booking.requestId }, "2030-01-07T14:00:00.000Z");
+  assert.deepEqual(groups("2030-01-07T15:00:00.000Z"), ["g1", "g2"]);
+  assert.equal(serializePublic(s, contact("g1"), now, true).weeklyPlans[0].v3?.summary?.multi.length, 3);
+});
+
+test("new Monday lunch can override the preceding Excel week's routine without changing its 14:00 handover", () => {
+  const legacy = fixture();
+  legacy.run("close");
+  const previous = legacy.plan();
+  legacy.run("import", { workbook: {
+    planId: previous.id, inputVersion: previous.v3!.inputVersion, windowRulesVersion: currentWeeklyWindowRules,
+    decisions: [], rows: previous.v3!.regular,
+  } });
+  legacy.run("publish", { draftId: legacy.plan().v3!.draft!.id });
+  let s = legacy.state();
+  const at = "2030-01-13T12:00:00.000Z", nextWeek = "2030-01-14";
+  const run = (type: string, fields = {}, actor = admin) => {
+    const planId = s.weeklyPlans.find(p => p.weekStart === nextWeek)?.id;
+    s = mutate(s, actor, { type: `weekly.v3.${type}`, planId, ...fields }, at);
+  };
+  run("create", { weekStart: nextWeek, workflow: "intake" });
+  run("intakeSetup", { setup: { poolId: "blue-a5", kind: "day", resources: ["r-0-0"] } });
+  run("intakeSetup", { setup: { poolId: "blue-a5", kind: "multi", resources: ["r-0-0"], cards: { "r-0-0": 8 } } });
+  run("demand", { demand: { kind: "day", poolId: "blue-a5", quantity: 1, purpose: "本周常态" } }, contact("g2"));
+  run("demand", { demand: {
+    kind: "multi", poolId: "blue-a5", user: "使用人", quantity: 8, purpose: "周一午间", slotIds: ["0-12"],
+  } }, contact("g3"));
+  const p = s.weeklyPlans.find(p => p.weekStart === nextWeek)!;
+  const [routine, task] = p.v3!.demands;
+  run("review", { demandId: routine.id, actual: 1 });
+  run("close");
+  run("import", { workbook: {
+    planId: p.id, inputVersion: s.weeklyPlans.find(row => row.id === p.id)!.v3!.inputVersion,
+    windowRulesVersion: currentWeeklyWindowRules, decisions: [], rows: [
+      { kind: "regular", resourceId: "r-0-0", groupId: routine.groupId, demandId: routine.id, startAt: "", endAt: "" },
+      { kind: "multi", resourceId: "r-0-0", groupId: task.groupId, demandId: task.id, startAt: "2030-01-14 12:00", endAt: "2030-01-14 13:00" },
+    ],
+  } });
+  run("publish", { draftId: s.weeklyPlans.find(row => row.id === p.id)!.v3!.draft!.id });
+  const use = (clock: string) => activeBookings(s, `2030-01-14T${clock}:00.000Z`).filter(b => b.resourceId === "r-0-0").map(b => b.groupId);
+  assert.deepEqual(use("03:59"), ["g1"]);
+  assert.deepEqual(use("04:00"), ["g3"]);
+  assert.deepEqual(use("05:00"), ["g1"]);
+  assert.deepEqual(use("06:00"), ["g2"]);
+});
 
 function fixture() {
   let state = emptyState();

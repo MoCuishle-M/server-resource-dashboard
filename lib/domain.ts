@@ -17,7 +17,8 @@ import { protectedRange, reflectReassignment } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
 import { applyWeeklyExcelAction } from "./weekly-excel-actions";
-import { bookingAvailability, displacesBooking, priorityLabel, priorityRank } from "./priority";
+import { bookingAvailability, bookingOutranks, displacesBooking, priorityLabel, priorityRank } from "./priority";
+import { intakeScheduleSummary } from "./weekly-intake";
 import { priorityAdjustmentPlan } from "./priority-adjustment";
 import { currentGroupContacts } from "./group-contact";
 import { currentTimeBlock, overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
@@ -69,13 +70,17 @@ export function overlaps(
   );
 }
 export function activeBookings(s: State, now: string) {
-  return s.bookings.filter(
-    (b) => b.status === "scheduled" && b.startAt <= now && b.endAt > now &&
-      !currentTimeBlock(s.resources.find(r => r.id === b.resourceId), now) &&
-      ((!b.sharedRoutine && resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) !== "shared") ||
-        !s.bookings.some(other => other.resourceId === b.resourceId && other.status === "scheduled"
-          && other.startAt <= now && other.endAt > now && priorityRank[other.priority] > priorityRank[b.priority])),
-  );
+  const resources = new Map(s.resources.map(r => [r.id, r]));
+  const current = s.bookings.filter(b => b.status === "scheduled" && b.startAt <= now && b.endAt > now
+    && !currentTimeBlock(resources.get(b.resourceId), now));
+  const byResource = new Map<string, Booking[]>();
+  for (const b of current) {
+    const list = byResource.get(b.resourceId) ?? [];
+    list.push(b);
+    byResource.set(b.resourceId, list);
+  }
+  return current.filter(b => !byResource.get(b.resourceId)!.some(other =>
+    bookingOutranks(other, b, resourceSharingMode(resources.get(b.resourceId)) === "shared")));
 }
 export function resourceSharingMode(resource?: Pick<Resource, "sharingMode">) {
   return resource?.sharingMode ?? "exclusive";
@@ -907,7 +912,7 @@ export function mutate(
             fail("只能抢占优先级低于当前任务的预约", 409);
           for (const b of conflicts) {
             const old = { ...b };
-            if (!b.sharedRoutine && resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
+            if (b.sharedRoutine || resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
               audit("高优任务抢占", "booking", b.id,
                 `${s.resources.find(x => x.id === b.resourceId)!.name}：低优排期保留，重叠时段暂不可用：${note}`,
                 old, { booking: b, blockedByRequestId: r.id, startAt: effectiveStart > b.startAt ? effectiveStart : b.startAt,
@@ -1214,11 +1219,16 @@ export function serializePublic(
   adminConfigured: boolean,
 ) {
   const weekly = visibleWeeklyState(s, actor);
+  const originalPlans = new Map(s.weeklyPlans.map(plan => [plan.id, plan]));
   const isDedicated = dedicatedBooking(s.requests);
   s = visibleResourceState(s, actor);
   return {
     ...s,
     ...weekly,
+    weeklyPlans: weekly.weeklyPlans.map(plan => {
+      if ((actor.role !== "admin" && actor.role !== "contact") || plan.v3?.workflow !== "intake" || !plan.v3.summarySyncedAt) return plan;
+      return { ...plan, v3: { ...plan.v3, summary: intakeScheduleSummary(s, originalPlans.get(plan.id)!) } };
+    }),
     groups: currentGroupContacts(s),
     bookings: s.bookings.map(booking => booking.priority === "normal" && isDedicated(booking)
       ? { ...booking, dedicated: true as const } : booking),

@@ -4,8 +4,10 @@ import { Check, LockKeyhole, Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
-import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, rackOf } from "@/lib/weekly-meeting";
-import type { Action, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
+import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf } from "@/lib/weekly-meeting";
+import { intakePoolOf } from "@/lib/weekly-intake";
+import { inferredWeeklyCards, rackKey, weeklyPools } from "@/lib/weekly-excel-plan";
+import type { Action, GreenMachine, MeetingPool, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 
 export type Run = (a: Action, msg?: string) => Promise<boolean>;
 export const taskTags = ["开箱", "过点"] as const;
@@ -87,32 +89,52 @@ export function Setup({
   save: (a: Action) => Promise<void>;
   busy: boolean;
 }) {
-  const prev =
-    (plan?.v2 ? plan : undefined) ??
-    s.weeklyPlans
-      .filter((p) => p.weekStart < week && p.v2?.meeting)
-      .sort((a, b) => b.weekStart.localeCompare(a.weekStart))[0];
+  const history = s.weeklyPlans
+    .filter((p) => p.weekStart < week && p.v2?.meeting)
+    .sort((a, b) => b.weekStart.localeCompare(a.weekStart));
+  const editing = plan?.v2 ? plan : undefined;
+  const prev = editing ?? history[0];
+  const priorBlue = editing ?? history.find(p => p.resourceIds?.length);
   const [editRevision] = useState(s.revision);
   const pool = s.resources.filter(blueA5);
+  const greenOptions = s.resources.flatMap(r => {
+    const poolId = intakePoolOf(r);
+    return poolId && poolId !== "blue-a5" && r.status === "available" ? [{ r, poolId }] : [];
+  });
+  // Carry an old, unsubmitted scope into the administrator's confirmation form.
+  const legacy = plan?.v3 && Object.keys(plan.v3.pools).length ? plan.v3.pools : undefined;
+  const blue = legacy?.["blue-a5"];
+  const inheritedIds = legacy ? pool.filter(r => blue && (blue.regularResourceIds?.includes(r.id) ||
+    blue.multiResourceIds?.includes(r.id) || blue.regularRack === rackKey(r) ||
+    blue.flexibleRacks.includes(rackKey(r)))).map(r => r.id) : priorBlue?.resourceIds;
+  const inheritedReserved = blue?.regularRack
+    ? [...new Set(pool.filter(r => rackKey(r) === blue.regularRack).map(rackOf))]
+    : priorBlue?.v2?.meeting?.reservedRacks ?? ["12"];
+  const [green, setGreen] = useState<GreenMachine[]>(() => legacy ? greenOptions.flatMap(({ r, poolId }) => {
+    const config = legacy[poolId];
+    return config && (config.multiResourceIds?.includes(r.id) || config.flexibleRacks.includes(rackKey(r)))
+      ? [{ resourceId: r.id, poolId, cards: config.cards[r.id] ?? inferredWeeklyCards(r) }] : [];
+  }) : (prev?.v2?.meeting?.green ?? [])
+    .filter(m => greenOptions.some(({ r, poolId }) => r.id === m.resourceId && poolId === m.poolId)));
   const racks = Array.from(new Set(pool.map(rackOf))).sort();
   const [date, setDate] = useState(week);
   const existing = !plan && s.weeklyPlans.find((p) => p.weekStart === date);
   const canOpen = existing && isCoordinatingWeek(existing, s.now);
   const [selected, setSelected] = useState(
     racks.filter((id) =>
-      !prev ? ["02", "09", "11", "12"].includes(id) : pool.some((r) => rackOf(r) === id && prev.resourceIds?.includes(r.id)),
+      !inheritedIds ? ["02", "09", "11", "12"].includes(id) : pool.some((r) => rackOf(r) === id && inheritedIds.includes(r.id)),
     ),
   );
   const [reserved, setReserved] = useState(
-    (prev?.v2?.meeting?.reservedRacks ?? ["12"]).filter((id) => selected.includes(id)),
+    inheritedReserved.filter((id) => selected.includes(id)),
   );
   const [groups, setGroups] = useState(
     meetingGroups(s)
-      .filter((g) => !prev || prev.v2?.participantGroupIds.includes(g.id))
+      .filter((g) => !prev || prev.v2?.participantGroupIds.includes(g.id) || priorBlue?.v2?.participantGroupIds.includes(g.id))
       .map((g) => g.id),
   );
   const resources = pool.filter((r) => selected.includes(rackOf(r)));
-  const [checked, setChecked] = useState(prev?.resourceIds ?? pool.filter((r) => r.status === "available").map((r) => r.id));
+  const [checked, setChecked] = useState(inheritedIds ?? pool.filter((r) => r.status === "available").map((r) => r.id));
   const routineIds = resources.filter((r) => checked.includes(r.id) && r.status === "available").map((r) => r.id);
   const range = plan?.v2 ? { startAt: plan.v2.startAt, endAt: plan.endAt! } : date && meetingBounds(date);
   const dateField = (
@@ -166,7 +188,9 @@ export function Setup({
             weekStart: date,
             groups,
             resourceIds: routineIds,
-            reservedRacks: reserved,
+            green,
+            reservedRacks: reserved.filter(id => resources.some(r => rackOf(r) === id && routineIds.includes(r.id))),
+            confirmScope: !!legacy,
           });
         }}
       >
@@ -241,7 +265,43 @@ export function Setup({
             );
           })}
         </div>
-        {!racks.length && <p className="notice">没有可选的蓝区 A5 裸机</p>}
+        {(["green-a3-bare", "green-a3-lingshu"] as const).map(poolId => {
+          const options = greenOptions.filter(x => x.poolId === poolId);
+          if (!options.length) return null;
+          const chosen = green.filter(m => m.poolId === poolId);
+          const name = weeklyPools[poolId];
+          const all = chosen.length === options.length;
+          function toggle(ids: string[], checked: boolean) {
+            const rest = green.filter(m => !ids.includes(m.resourceId));
+            setGreen(checked ? [...rest, ...options.filter(({ r }) => ids.includes(r.id)).map(({ r }) =>
+              chosen.find(m => m.resourceId === r.id) ?? { resourceId: r.id, poolId, cards: inferredWeeklyCards(r) })] : rest);
+          }
+          return (
+            <details className="wm-green" key={poolId}>
+              <summary>{name} · 多机　{chosen.length} / {options.length} 台　{chosen.reduce((n,m) => n + m.cards, 0)} 卡</summary>
+              <div className="wm-line">
+                <button type="button" className="text-button" onClick={() => toggle(options.map(x => x.r.id), !all)}>
+                  {all ? "取消全选" : "全选"}
+                </button>
+                <span>每台可用卡数</span>
+              </div>
+              <div className="wm-green-grid">
+                {options.map(({ r }) => {
+                  const selected = chosen.find(m => m.resourceId === r.id);
+                  return (
+                    <div key={r.id}>
+                      <label><input type="checkbox" checked={!!selected} onChange={e => toggle([r.id], e.target.checked)} />
+                        {machineLabel(r)}</label>
+                      {selected && <input type="number" min={1} max={128} required aria-label={name + " " + machineLabel(r) + "可用卡数"}
+                        value={selected.cards || ""} onChange={e => setGreen(green.map(m =>
+                          m === selected ? { ...m, cards: Number(e.target.value) } : m))} />}
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
+          );
+        })}
         <strong>参与组 · {groups.length}</strong>
         <div className="wm-line">
           {meetingGroups(s).map((g) => (
@@ -255,8 +315,9 @@ export function Setup({
           <button type="button" className="button" onClick={close}>
             取消
           </button>
-          <button className="button primary" disabled={busy || !groups.length || !routineIds.length}>
-            {plan?.v2 ? "保存范围" : "开始收集"}
+          <button className="button primary" disabled={busy || !groups.length || (!routineIds.length && !green.length) ||
+            green.some(m => !Number.isInteger(m.cards) || m.cards < 1 || m.cards > 128)}>
+            {plan?.v2 ? "保存范围" : legacy ? "确认范围并开始在线收集" : "开始收集"}
           </button>
         </footer>
       </form>
@@ -427,6 +488,7 @@ export function DemandForm({
   s,
   p,
   multi,
+  poolId,
   d,
   routine,
   slot,
@@ -437,6 +499,7 @@ export function DemandForm({
   s: PublicState;
   p: WeeklyPlan;
   multi: boolean;
+  poolId: MeetingPool;
   d?: WorkspaceDemand;
   routine?: Routine;
   slot?: string;
@@ -446,6 +509,8 @@ export function DemandForm({
 }) {
   const w = p.v2!,
     admin = s.actor.role === "admin";
+  const times = poolSlots(p, poolId);
+  const cards = multi && poolId !== "blue-a5";
   const groups = w.participantGroupIds.filter(
     (id) => (admin || id === s.actor.groupId) && (multi || d || !w.sections.day.demands.some((x) => x.groupId === id)),
   );
@@ -471,12 +536,12 @@ export function DemandForm({
   const invalid = preview?.groups.some((g) => g.groupId === group?.groupId && g.invalidManual);
   const edit = (i: number, patch: Partial<Entry>) => setRows(rows.map((x, n) => (n === i ? { ...x, ...patch } : x)));
   return (
-    <Dialog title={(d ? "编辑" : "填写") + (multi ? "多机任务" : "常态需求")} close={close}>
+    <Dialog title={(d ? "编辑" : "填写") + (multi ? "多机任务" : "常态需求") + (cards ? " · " + weeklyPools[poolId] : "")} close={close}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
           if (!invalid) void save(
-            rows.map((r) => ({ ...r, desired: Number(r.desired) })),
+            rows.map((r) => ({ ...r, desired: Number(r.desired), ...(cards ? { poolId } : {}) })),
             group ? { manualResourceIds: manual ?? [], sharedResourceIds: manual ? sharedIds : [], quantity: Number(quantity) } : undefined,
           );
         }}
@@ -500,12 +565,12 @@ export function DemandForm({
                 </select>
               </label>
               <label className="field">
-                <span>{multi ? "机器台数" : "申请台数（不含常占柜）"}</span>
+                <span>{cards ? "所需卡数" : multi ? "机器台数" : "申请台数（不含常占柜）"}</span>
                 <input
                   type="number"
                   required
                   min={multi ? 1 : 0}
-                  max={200}
+                  max={cards ? 32768 : 200}
                   value={r.desired}
                   onChange={(e) => {
                     if (group && !manual && Number(quantity) === Number(r.desired)) setQuantity(e.target.value);
@@ -570,7 +635,7 @@ export function DemandForm({
                     </label>
                   ))}
                 </div>
-                <Slots slots={w.slots} ids={r.slotIds} now={s.now} onChange={(slotIds) => edit(i, { slotIds })} />
+                <Slots slots={times} ids={r.slotIds} now={s.now} onChange={(slotIds) => edit(i, { slotIds })} />
               </>
             )}
           </div>
@@ -587,7 +652,7 @@ export function DemandForm({
               再加一项
             </button>
           )}
-          <button className="button primary" disabled={busy || invalid || rows.some((r) => multi && !consecutive(w.slots, r.slotIds))}>
+          <button className="button primary" disabled={busy || invalid || rows.some((r) => multi && !consecutive(times, r.slotIds))}>
             保存需求
           </button>
         </footer>

@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { CalendarDays, Plus, SlidersHorizontal, Star, GripVertical, Check, ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
-import type { PublicState, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceDemand } from "@/lib/types";
+import type { MeetingPool, PublicState, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceDemand } from "@/lib/types";
+import { weeklyPools } from "@/lib/weekly-excel-plan";
 import { calendarRange, shiftDate } from "@/lib/schedule";
 import { chinaStamp } from "@/lib/weekly-workspace";
 import {
@@ -11,6 +12,7 @@ import {
   isCoordinatingWeek,
   meetingBounds,
   meetingMulti,
+  meetingPools,
   meetingRoutine,
   meetingStage,
   machineLabel,
@@ -33,9 +35,10 @@ import {
 import { Planner } from "./weekly-workspace";
 import WeeklyAllocation from "./weekly-allocation";
 import WeeklyExcelPlan, { SyncProgress } from "./weekly-excel-workspace";
+import WeeklyIntake from "./weekly-intake";
 import "./weekly-meeting.css";
 
-type Props = { state: PublicState; busy: boolean; onAction: Run; onDirty: (v: boolean) => void };
+type Props = { state: PublicState; busy: boolean; onAction: Run; onDirty: (v: boolean) => void; openSchedule: () => void };
 type PlanProps = Props & { plan: WeeklyPlan };
 const fmt = (n: number) => Number(n.toFixed(1));
 const resourceNames = (s: PublicState, ids: string[]) =>
@@ -67,8 +70,10 @@ export default function WeeklyMeeting(props: Props) {
   const today = chinaStamp(s.now).slice(0, 10);
   const monday = chinaStamp(calendarRange(today, "week").startAt).slice(0, 10);
   const upcoming = today === monday ? monday : shiftDate(monday, 7);
+  const [showArchives, setShowArchives] = useState(false);
+  const archives = s.weeklyPlans.filter(p => (p.v2 || p.v3) && !isCoordinatingWeek(p, s.now));
   const plans = s.weeklyPlans
-    .filter((p) => isCoordinatingWeek(p, s.now))
+    .filter((p) => isCoordinatingWeek(p, s.now) || showArchives && archives.includes(p))
     .sort((a, b) => b.weekStart.localeCompare(a.weekStart));
   const preferred = plans.find((p) => p.weekStart === upcoming) ?? plans[0];
   const [week, setWeek] = useState(preferred?.weekStart),
@@ -80,7 +85,7 @@ export default function WeeklyMeeting(props: Props) {
   let next = upcoming;
   while (s.weeklyPlans.some((p) => p.weekStart === next)) next = shiftDate(next, 7);
   const admin = s.actor.role === "admin";
-  const receipts = admin ? s.weeklyPlans.filter((p) => p.v3?.published?.hosts.length && p.endAt! > s.now) : [];
+  const receipts = admin ? s.weeklyPlans.filter((p) => !p.v3?.workflow && p.v3?.published?.hosts.length && p.endAt! > s.now) : [];
   useEffect(() => {
     setWeek(plan?.weekStart);
   }, [plan?.weekStart]);
@@ -121,6 +126,9 @@ export default function WeeklyMeeting(props: Props) {
           ) : (
             <span>暂无待协调的周计划</span>
           )}
+          {!!archives.length && <button type="button" className="text-button" aria-pressed={showArchives} disabled={busy || dirty} onClick={() => setShowArchives(!showArchives)}>
+            {showArchives ? "收起历史周次" : "查看历史周次"}
+          </button>}
         </div>
         {admin && (
           <div className="wm-line">
@@ -151,13 +159,15 @@ export default function WeeklyMeeting(props: Props) {
               </button>
             ) : "等待管理员开放本周需求收集。"}
           </section>
+        ) : plan.v3?.workflow === "intake" ? (
+          <WeeklyIntake key={plan.id} s={s} p={plan} busy={busy} run={run} onDirty={setDirty} openSchedule={props.openSchedule} />
         ) : plan.v3 ? (
           <div className="weekly-workspace weekly-excel">
             <WeeklyExcelPlan key={plan.id} s={s} p={plan} busy={busy} run={run} onDirty={setDirty} />
           </div>
         ) : plan.v2?.meeting ? (
           <Meeting
-            key={plan.id + ":" + s.actor.userId + ":" + s.actor.role}
+            key={plan.id + ":" + meetingPools(plan).join("/") + ":" + s.actor.userId + ":" + s.actor.role}
             {...props}
             onDirty={setDirty}
             plan={plan}
@@ -308,9 +318,15 @@ function TaskDescription({ text }: { text: string }) {
 }
 
 function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }: PlanProps & { configure: () => void }) {
-  const [part, setPart] = useState<WeeklySectionName>(p.v2!.sections.day.published ? "multi" : "day"),
+  const pools = meetingPools(p);
+  const [selectedPool, setPool] = useState<MeetingPool>("blue-a5");
+  const poolId = pools.includes(selectedPool) ? selectedPool : pools[0] ?? "blue-a5";
+  const unit = poolId === "blue-a5" ? "台" : "卡";
+  const hasDay = !!p.resourceIds?.length;
+  const [tab, setPart] = useState<WeeklySectionName>(p.v2!.sections.day.published ? "multi" : "day"),
     [edit, updateEdit] = useState<Edit>(),
     [error, setError] = useState("");
+  const part = hasDay ? tab : "multi";
   const [editRevision, setEditRevision] = useState(s.revision);
   function setEdit(value?: Edit) {
     if (!edit) setEditRevision(s.revision);
@@ -344,7 +360,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     dirty = Object.keys(quantities).length > 0;
   const mine = sec.demands.find((d) => d.groupId === s.actor.groupId);
 
-  const result = meetingMulti(s, p, s.now);
+  const result = meetingMulti(s, p, s.now, poolId);
   const counts = Object.fromEntries(Object.entries(quantities).map(([k, v]) => [k, Number(v)]));
   const day = meetingRoutine(s, p, s.now, counts);
   const drafts = result.drafts,
@@ -373,7 +389,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     return action("adjust", { items: [{ id: d.id, ...updates }] });
   }
   const canRank = (d: WorkspaceDemand) =>
-    !d.publishedAt && w.slots.some((t) => t.id === d.slotIds[0] && t.startAt >= s.now);
+    !d.publishedAt && result.times.some((t) => t.id === d.slotIds[0] && t.startAt >= s.now);
   function reorder(d: WorkspaceDemand, target: WorkspaceDemand, slotId: string) {
     if (!negotiate || busy || d === target) return;
     if (!canRank(d) || !canRank(target)) return setError("已发布或已开始的任务不能调整顺序。");
@@ -388,25 +404,25 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   }
   function move(d: WorkspaceDemand, from: string, to: string) {
     if (from === to || !negotiate || d.publishedAt || busy) return;
-    const slots = shiftSlots(w.slots, d.slotIds, from, to);
-    if (!slots.length || w.slots.find((t) => t.id === slots[0])!.startAt < s.now) {
+    const slots = shiftSlots(result.times, d.slotIds, from, to);
+    if (!slots.length || result.times.find((t) => t.id === slots[0])!.startAt < s.now) {
       setError("目标时段已开始或不连续，请重新选择。");
       return;
     }
     setError("");
-    if (duration(w.slots, slots) !== duration(w.slots, d.slotIds)) setEdit({ kind: "move", d, slots });
+    if (duration(result.times, slots) !== duration(result.times, d.slotIds)) setEdit({ kind: "move", d, slots });
     else void adjust(d, { slotIds: slots });
   }
   const names = (id: string) => groupName(s, id);
   const publishedGroups = (d: WorkspaceDemand) =>
     [...new Set(result.live.get(d.id)?.map((b) => names(b.groupId)))].join("、");
   const publishedCount = (id: string, t: WeeklySlot) =>
-    new Set(
+    result.capacityOf(new Set(
       result.live
         .get(id)
         ?.filter((b) => b.startAt < t.endAt && b.endAt > t.startAt)
         .map((b) => b.resourceId),
-    ).size;
+    ));
   const openPublish = () => {
     setSelected(ready.map((d) => d.id));
     setEdit({ kind: "publish", revision: s.revision });
@@ -437,7 +453,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const rackLabel = reservedSummary(w.meeting!.reservedRacks, reservedCount);
   const board = multi
     ? result.slots.map((row) => {
-        const published = sec.demands.filter(
+        const published = result.demands.filter(
           (d) =>
             d.publishedAt && result.live.get(d.id)?.some((b) => b.startAt < row.slot.endAt && b.endAt > row.slot.startAt),
         );
@@ -449,15 +465,15 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const groups = [...new Set([...w.participantGroupIds, ...result.totals.keys()])];
   const matchesGroup = (d: WorkspaceDemand) =>
     !filter || d.groupId === filter || result.live.get(d.id)?.some((b) => b.groupId === filter);
-  const groupTasks = multi ? sec.demands.filter(matchesGroup) : [];
+  const groupTasks = multi ? result.demands.filter(matchesGroup) : [];
   // Filter only the reading list. Capacity, machine hours and publishing use the entire week.
   const rows = groupTasks
     .filter((d) => !tag || d.taskTags?.includes(tag))
-    .map((d) => ({ d, times: w.slots.filter((t) => d.slotIds.includes(t.id)) }))
+    .map((d) => ({ d, times: result.times.filter((t) => d.slotIds.includes(t.id)) }))
     .sort((a, b) => (a.times[0]?.startAt ?? "").localeCompare(b.times[0]?.startAt ?? ""));
   // Starring a task only changes priority on the board, not the reading order.
   const comparison = inspected
-    ? sec.demands
+    ? result.demands
         .filter((d) => inspected.tasks.includes(d))
         .sort((a, b) => Number(b.id === inspection?.taskId) - Number(a.id === inspection?.taskId))
     : [];
@@ -504,7 +520,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           </button>
         )}
         <span className="wm-push" role="status">
-          显示 {rows.length} / {sec.demands.length} 项
+          显示 {rows.length} / {result.demands.length} 项
         </span>
         <button className="text-button wm-jump" onClick={() => jumpTo(boardHeading.current)}>
           返回看板 <ArrowUp size={14} />
@@ -525,7 +541,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
             {rows.map(({ d, times }) => {
               const counts = d.publishedAt
                 ? times.map((t) => publishedCount(d.id, t))
-                : [result.assignments.get(d.id)?.length ?? 0];
+                : [result.capacityOf(result.assignments.get(d.id) ?? [])];
               const minCount = Math.min(...counts),
                 maxCount = Math.max(0, ...counts);
               const locked = !!d.publishedAt || !canEdit;
@@ -563,10 +579,10 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                       );
                     })}
                     <small>
-                      {duration(w.slots, d.slotIds)} 小时
+                      {duration(result.times, d.slotIds)} 小时
                       {d.requestedSlotIds?.join() !== d.slotIds.join() && d.requestedSlotIds
                         ? " · 原选 " +
-                          w.slots
+                          result.times
                             .filter((t) => d.requestedSlotIds!.includes(t.id))
                             .map(slotLabel)
                             .join("、")
@@ -575,13 +591,13 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   </td>
                   <td className="wm-quantity">
                     <div>
-                      <span>申请 </span>{d.desired} / <span>协商 </span>{d.negotiated ?? d.desired} 台
+                      <span>申请 </span>{d.desired} / <span>协商 </span>{d.negotiated ?? d.desired} {unit}
                     </div>
                     <small>
                       {maxCount > 0 ? (
                         <>
                           <b className="wm-positive">{d.publishedAt ? "已发布" : "拟分配"}</b>
-                          <span> {minCount === maxCount ? maxCount : minCount + "–" + maxCount} 台</span>
+                          <span> {minCount === maxCount ? maxCount : minCount + "–" + maxCount} {unit}</span>
                         </>
                       ) : (
                         <span className="wm-error">
@@ -629,7 +645,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
             {!rows.length && (
               <tr>
                 <td colSpan={canEdit ? 5 : 4} className="wm-empty">
-                  {sec.demands.length ? "没有符合筛选条件的任务" : "暂无多机任务"}
+                  {result.demands.length ? "没有符合筛选条件的任务" : "暂无多机任务"}
                 </td>
               </tr>
             )}
@@ -643,7 +659,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
       <section className="panel wm-main">
         <div className="wm-bar">
           <div className="wm-tabs">
-            {(["day", "multi"] as const).map((x) => (
+            {(["day", "multi"] as const).filter(x => hasDay || x === "multi").map((x) => (
               <button
                 key={x}
                 aria-pressed={part === x}
@@ -723,12 +739,22 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         )}
         {multi ? (
           <>
+            {(pools.length > 1 || !hasDay) && (
+              <div className="wm-tags wm-pools" role="group" aria-label="多机资源池">
+                {pools.map(id => {
+                  const pending = sec.demands.filter(d => (d.poolId ?? "blue-a5") === id && !d.publishedAt).length;
+                  return <button key={id} aria-pressed={id === poolId} disabled={busy} onClick={() => {
+                    setPool(id); inspect(undefined); setFilter(""); setTag(""); setError(""); setDropMark(undefined);
+                  }}>{weeklyPools[id]}{pending ? " · " + pending : ""}</button>;
+                })}
+              </div>
+            )}
             <div className="wm-board-head">
               <strong ref={boardHeading} tabIndex={-1}>时段看板</strong>
-              <span>总需求 / 容量（台）</span>
+              <span>总需求 / 容量（{unit}）</span>
               {issues.length > 0 && <b className="wm-error">{issues.length} 个时段超额</b>}
               <span className="wm-push">
-                已发布 {sec.demands.length - drafts.length}　拟分配 {ready.length}　待协调 {drafts.length - ready.length}
+                已发布 {result.demands.length - drafts.length}　拟分配 {ready.length}　待协调 {drafts.length - ready.length}
               </span>
               <button className="text-button wm-jump" onClick={() => jumpTo(detailsHeading.current)}>
                 查看任务明细 <ArrowDown size={14} />
@@ -737,7 +763,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
             <div className="wm-scroll">
               <div className="wm-board">
                 {slotDays(board, (x) => x.slot).map(({ date, weekday, label, items }) => {
-                  const split = items.some((x) => x.slot.id.endsWith("上午"));
+                  const split = items.some((x) => chinaStamp(x.slot.startAt).endsWith("09:00"));
                   return (
                     <div className="wm-day" key={date}>
                       <header>
@@ -892,8 +918,8 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
               </div>
             </div>
             <div className="wm-board-head">
-              <strong>各组机时</strong>
-              <span>台 × 小时</span>
+              <strong>{unit === "卡" ? "各组卡时" : "各组机时"}</strong>
+              <span>{unit} × 小时</span>
               {filter && (
                 <button className="text-button" onClick={() => setFilter("")}>
                   全部组
@@ -1051,16 +1077,16 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           close={() => inspect(undefined)}
         >
           <div className="wm-line wm-slot-summary">
-            <strong>需求 {inspected.requested} 台</strong>
-            <span>容量 {inspected.capacity} 台</span>
+            <strong>需求 {inspected.requested} {unit}</strong>
+            <span>容量 {inspected.capacity} {unit}</span>
             {inspected.requested > inspected.capacity && (
-              <b className="wm-error">超 {inspected.requested - inspected.capacity} 台</b>
+              <b className="wm-error">超 {inspected.requested - inspected.capacity} {unit}</b>
             )}
           </div>
           <div className="wm-compare">
             {comparison.map((d) => {
-              const count = d.publishedAt ? publishedCount(d.id, inspected.slot) : result.assignments.get(d.id)?.length;
-              const times = w.slots.filter((t) => d.slotIds.includes(t.id));
+              const count = d.publishedAt ? publishedCount(d.id, inspected.slot) : result.capacityOf(result.assignments.get(d.id) ?? []);
+              const times = result.times.filter((t) => d.slotIds.includes(t.id));
               return (
                 <article key={d.id} className={d.id === inspection.taskId ? "wm-current" : ""}>
                   <div className="wm-line">
@@ -1072,13 +1098,13 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                       </span>
                     ))}
                     {d.operator?.name && <span>{d.operator.name}</span>}
-                    <span className="wm-push">申请 {d.desired} 台</span>
+                    <span className="wm-push">申请 {d.desired} {unit}</span>
                     {!d.publishedAt && d.negotiated != null && d.negotiated !== d.desired && (
-                      <span>协商 {d.negotiated} 台</span>
+                      <span>协商 {d.negotiated} {unit}</span>
                     )}
                     {count ? (
                       <b className="wm-positive">
-                        {d.publishedAt ? "已发布" : "拟分配"} {count} 台
+                        {d.publishedAt ? "已发布" : "拟分配"} {count} {unit}
                       </b>
                     ) : (
                       <b className="wm-error">{times[0]?.startAt < s.now ? "时段已开始" : "待协调"}</b>
@@ -1098,7 +1124,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   </div>
                   <TaskDescription text={d.title} />
                   <small>
-                    {times.map(slotLabel).join("、")} · {duration(w.slots, d.slotIds)} 小时
+                    {times.map(slotLabel).join("、")} · {duration(result.times, d.slotIds)} 小时
                   </small>
                 </article>
               );
@@ -1111,6 +1137,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           s={s}
           p={p}
           multi={multi}
+          poolId={multi ? poolId : "blue-a5"}
           slot={edit.slot}
           d={edit.d}
           routine={!multi && negotiate && (edit.d || edit.slot) ? day : undefined}
@@ -1138,9 +1165,9 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
             }}
           >
             <div className="wm-line">
-              申请 {edit.d.desired} 台{" "}
+              申请 {edit.d.desired} {unit}{" "}
               <label>
-                协商台数{" "}
+                协商{unit}数{" "}
                 <input
                   type="number"
                   required
@@ -1155,10 +1182,10 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
               </label>
             </div>
             <TaskDescription text={edit.d.title} />
-            <Slots now={s.now} slots={w.slots} ids={edit.slots} onChange={(slots) => setEdit({ ...edit, slots })} />
+            <Slots now={s.now} slots={result.times} ids={edit.slots} onChange={(slots) => setEdit({ ...edit, slots })} />
             <footer className="modal-footer">
-              <span>原时长 {duration(w.slots, edit.d.slotIds)} 小时</span>
-              <button className="button primary" disabled={busy || !consecutive(w.slots, edit.slots)}>
+              <span>原时长 {duration(result.times, edit.d.slotIds)} 小时</span>
+              <button className="button primary" disabled={busy || !consecutive(result.times, edit.slots)}>
                 确认调整
               </button>
             </footer>
@@ -1166,7 +1193,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         </Dialog>
       )}
       {negotiate && edit?.kind === "publish" && (
-        <Dialog title={multi ? "发布多机任务" : "发布白天常态分配"} close={close}>
+        <Dialog title={multi ? "发布多机任务" + (pools.length > 1 || !hasDay ? " · " + weeklyPools[poolId] : "") : "发布白天常态分配"} close={close}>
           {multi ? (
             <>
               <div className="wm-line">
@@ -1188,11 +1215,11 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                       {names(d.groupId)} · {d.title}
                     </strong>
                     <small>
-                      {w.slots
+                      {result.times
                         .filter((t) => d.slotIds.includes(t.id))
                         .map(slotLabel)
                         .join("、")}{" "}
-                      · {result.assignments.get(d.id)!.length} 台
+                      · {result.assignments.get(d.id)!.length} 台{unit === "卡" && " · " + result.capacityOf(result.assignments.get(d.id)!) + " 卡"}
                     </small>
                   </div>
                 </label>

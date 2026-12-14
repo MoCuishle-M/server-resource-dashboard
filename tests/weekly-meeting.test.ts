@@ -8,6 +8,7 @@ import { activeBookings, approvalConflicts, mutate, serializePublic } from "../l
 import { bookingAvailability, requestPriorityPreview } from "../lib/priority";
 import { serverScheduleProjection } from "../lib/server-schedule-sync";
 import { meetingDemo } from "../lib/meeting-demo";
+import { currentWeeklyWindowRules, rackKey } from "../lib/weekly-excel-plan";
 import {
   canStartMeeting,
   isCoordinatingWeek,
@@ -87,6 +88,28 @@ test("an admin can open an empty Excel week in place, with the same three stages
   const submitted = act(opened, "save", { section: "day", items: [{ groupId: "g1", title: "验证", desired: 1 }] }, demoContact);
   assert.equal(ws(submitted).sections.day.demands.length, 1);
   assert.throws(() => act(submitted, "start", { ...config, editRevision: submitted.revision }), { status: 409 });
+});
+
+test("an unsubmitted Excel scope requires confirmation, and a different group's entry keeps the old flow", () => {
+  const s = emptyExcelWeek();
+  const p = current(s);
+  p.v3!.workflow = "intake";
+  p.v3!.pools["blue-a5"] = {
+    regularRack: "", flexibleRacks: [], extraWindows: [], cards: {}, regularResourceIds: ["server-02-0"],
+  };
+  const config = { editRevision: s.revision, weekStart: p.weekStart, groups: ["g1", "g2"],
+    resourceIds: ["server-02-0"], reservedRacks: [] };
+  assert.ok(canStartMeeting(s, p, now));
+  assert.throws(() => act(s, "start", config), /确认/);
+  const opened = act(s, "start", { ...config, confirmScope: true });
+  assert.equal(current(opened).id, p.id);
+  assert.equal(current(opened).v3, undefined);
+  const filed = mutate(s, demoContact, { type: "weekly.v3.demand", planId: p.id,
+    demand: { poolId: "blue-a5", kind: "day", quantity: 1, purpose: "已填报" } }, now);
+  const other = serializePublic(filed, { ...demoContact, groupId: "g2" }, now, true);
+  assert.equal(current(other).v3!.demands.length, 0);
+  assert.ok(!canStartMeeting(other, current(other), now));
+  assert.throws(() => act(filed, "start", { ...config, confirmScope: true, editRevision: filed.revision }), { status: 409 });
 });
 
 test("a configured, filled, drafted, published or expired week cannot be replaced", () => {
@@ -355,11 +378,173 @@ function selection(s: State, ids = selectedMachines, index = 0) {
   };
 }
 const routine = (s: State) => meetingRoutine(s, current(s), now);
+
+for (const mode of ["shared", "exclusive"] as const) {
+  test("cancelling a third group's approved preemption restores both routine owners on " + mode, () => {
+    const s = act(meetingDemo(now), "negotiate", { section: "day" });
+    const id = "server-02-0";
+    s.resources.find(r => r.id === id)!.sharingMode = mode;
+    const ids = [id, ...routine(s).groups[1].assigned.slice(1)];
+    const shared = day(act(s, "save", { ...selection(s, ids, 1), sharedResourceIds: [id] }));
+    const { startAt, endAt } = ws(s).slots[1];
+    const pending = mutate(shared, demoAdmin, { type: "request.create", resourceIds: [id], groupId: "g3",
+      purpose: "临时高优", priority: "high", startAt, endAt }, now);
+    const requestId = pending.requests.at(-1)!.id;
+    const approved = mutate(pending, demoAdmin, { type: "request.review", id: requestId,
+      approve: true, preempt: true, note: "临时抢占" }, now);
+    const owners = (state: State, at: string) =>
+      activeBookings(state, at).filter(b => b.resourceId === id).map(b => b.groupId).sort();
+    assert.deepEqual(owners(approved, startAt), ["g3"]);
+    assert.deepEqual(owners(approved, endAt), ["g1", "g2"]);
+    const cancelled = mutate(approved, demoAdmin, { type: "request.cancel", id: requestId }, now);
+    assert.deepEqual(owners(cancelled, startAt), ["g1", "g2"]);
+    assert.deepEqual(cancelled.bookings.filter(b => b.resourceId === id && b.status === "scheduled"),
+      shared.bookings.filter(b => b.resourceId === id));
+  });
+}
+
+function publishExcelRack(s: State, weekStart: string, poolId: "blue-a5" | "green-a3-bare") {
+  const rack = s.resources.filter(r => r.id.startsWith(poolId === "blue-a5" ? "server-12-" : "server-01-"));
+  if (poolId === "green-a3-bare") for (const r of rack) Object.assign(r, { zone: "green", family: "A3" });
+  const run = (type: string, data = {}) => {
+    s = mutate(s, demoAdmin, { type: "weekly.v3." + type, planId: s.weeklyPlans.at(-1)?.id, ...data }, now);
+  };
+  run("create", { weekStart });
+  run("setup", { setup: { poolId, regularRack: rackKey(rack[0]), flexibleRacks: [], cards: {}, windows: [],
+    inherit: false, assignments: rack.map((r, i) => ({ resourceId: r.id, groupId: "g" + (i + 1) })) } });
+  run("close");
+  const p = s.weeklyPlans.at(-1)!;
+  run("import", { workbook: { planId: p.id, inputVersion: p.v3!.inputVersion, windowRulesVersion: currentWeeklyWindowRules,
+    rows: p.v3!.regular, decisions: [] } });
+  run("publish", { draftId: s.weeklyPlans.at(-1)!.v3!.draft!.id });
+  return s;
+}
+
+test("green-only Excel publication does not replace the latest blue routine baseline", () => {
+  const published = day(meetingDemo(now));
+  const green = publishExcelRack(published, "2026-12-21", "green-a3-bare");
+  const next = act(green, "create", { weekStart: "2026-12-28", groups: ws(green).participantGroupIds,
+    resourceIds: current(green).resourceIds, reservedRacks: ["12"] });
+  const inherited = meetingRoutine(next, next.weeklyPlans.at(-1)!, now);
+  assert.equal(inherited.required, 24);
+  assert.equal(inherited.sourceWeek, "2026-12-14");
+  assert.deepEqual(inherited.groups.map(g => g.assigned), routine(meetingDemo(now)).groups.map(g => g.assigned));
+});
+
+test("Excel handover keeps prior owners until 14:00 and permits advance publication of the same protected rack", () => {
+  const base = meetingDemo(now);
+  const config = { groups: ws(base).participantGroupIds, resourceIds: current(base).resourceIds, reservedRacks: ["12"] };
+  base.weeklyPlans = [];
+  const old = publishExcelRack(base, "2026-12-14", "blue-a5");
+  let s = mutate(old, demoAdmin, { type: "weekly.meeting.create", ...config, weekStart: "2026-12-21" }, now);
+  const p = s.weeklyPlans.at(-1)!;
+  const start = p.v2!.startAt, handover = current(old).endAt!;
+  assert.equal(meetingRoutine(s, p, now).protectedPool.length, 8);
+  const interrupted = structuredClone(s);
+  interrupted.resources.find(r => r.id === "server-12-0")!.timeBlocks = [{
+    id: "upgrade", kind: "upgrade", startAt: start, endAt: handover, status: "active", label: "升级",
+    createdAt: now, updatedAt: now,
+  }];
+  assert.equal(meetingRoutine(interrupted, interrupted.weeklyPlans.at(-1)!, now).protectedPool.length, 7);
+  s = act(s, "negotiate", { planId: p.id, section: "day" });
+  s = act(s, "publish", { planId: p.id, section: "day", reviewedRevision: s.revision });
+  const entries = (at: string) => activeBookings(s, at).filter(b => b.resourceId.startsWith("server-12-"));
+  assert.equal(entries(start).length, 8);
+  assert.ok(entries(start).every(b => b.endAt === handover));
+  assert.equal(entries(handover).length, 10);
+  assert.ok(entries(handover).every(b => b.startAt === handover));
+});
 const nextDayPlan = (s: State) => act(s, "create", {
   weekStart: chinaStamp(current(s).endAt!).slice(0, 10),
   groups: ws(s).participantGroupIds,
   resourceIds: current(s).resourceIds,
   reservedRacks: ["12"],
+});
+
+function withGreen(blue = true) {
+  const s = meetingDemo(now);
+  multi(s).status = "collecting";
+  multi(s).demands = [];
+  if (!blue) ws(s).sections.day.demands = [];
+  const green = ["bare1", "bare2", "small", "cloud"].map((resourceId, i) => {
+    const cloud = resourceId === "cloud";
+    s.resources.push({ ...s.resources[0], id: resourceId, name: resourceId, rack: "A3",
+      ip: "192.0.2." + (90 + i), zone: "green", family: "A3", accessMode: cloud ? "lingshu" : "bare" });
+    return { resourceId, poolId: cloud ? "green-a3-lingshu" : "green-a3-bare", cards: i === 2 ? 2 : 8 };
+  });
+  return act(s, "config", { groups: ws(s).participantGroupIds, resourceIds: blue ? current(s).resourceIds : [],
+    reservedRacks: blue ? ["12"] : [], green });
+}
+
+const greenTask = (poolId: string, desired: number) => ({
+  poolId, title: "训练验证", groupId: "g1", desired, operator: { name: "测试" },
+  slotIds: [poolId + "/0-21", poolId + "/0-24"],
+});
+
+test("green A3 bare and Lingshu schedule whole hosts independently of blue, through partial publication", () => {
+  let s = withGreen();
+  const bare = "green-a3-bare", cloud = "green-a3-lingshu";
+  const green = () => meetingMulti(s, current(s), now, bare);
+  const other = () => meetingMulti(s, current(s), now, cloud);
+  assert.equal(green().slots.length, 16);
+  assert.equal(green().slots[0].capacity, 18);
+  assert.equal(other().slots[0].capacity, 8);
+  assert.equal(preview(s).slots[0].capacity, 24);
+  assert.equal(meetingRoutine(s, current(s), now).flex.length, 24);
+  assert.throws(() => act(s, "save", { items: [{ ...greenTask(bare, 8), slotIds: ["0-午间"] }] }, demoContact));
+  assert.throws(() => act(s, "save", { items: [greenTask("green-a5", 8)] }, demoContact));
+  s = act(s, "save", { items: [greenTask(bare, 12), greenTask(cloud, 8), greenTask(bare, 8),
+    { ...greenTask("blue-a5", 8), slotIds: [ws(s).slots[1].id] }] }, demoContact);
+  const [a, b, c, blue] = multi(s).demands;
+  assert.deepEqual(new Set(green().assignments.get(a.id)), new Set(["bare1", "bare2"]));
+  assert.equal(green().assignments.has(c.id), false);
+  assert.deepEqual(other().assignments.get(b.id), ["cloud"]);
+  assert.equal(preview(s).assignments.get(blue.id)?.length, 8);
+  assert.deepEqual(green().totals.get("g1"), { requested: 240, allocated: 192, published: 0 });
+  s = act(s, "negotiate");
+  assert.throws(() => act(s, "adjust", { items: [{ id: a.id, slotIds: b.slotIds }] }));
+  assert.throws(() => publish(s, [a.id, c.id]));
+  s = publish(s, [a.id]);
+  assert.equal(multi(s).demands[0].negotiated, 12);
+  assert.equal(green().totals.get("g1")?.published, 192);
+  assert.equal(other().totals.get("g1")?.published, 0);
+  assert.equal(green().slots[0].capacity, 18);
+  assert.equal(green().slots[0].requested, 24);
+  const booked = s.bookings.find(x => x.resourceId === "bare1")!;
+  assert.throws(() => move(s, booked.id, "small"), /卡数/);
+  assert.throws(() => move(s, booked.id, "cloud"));
+  const changed = reassign(s, booked.requestId, "g2");
+  const segment = multi(changed).published!.demands.find(d => d.originalDemandId === a.id)!;
+  assert.equal(segment.negotiated, 8);
+  assert.equal(meetingMulti(changed, current(changed), now, bare).totals.get("g2")?.published, 24);
+  s = publish(s, [b.id, blue.id]);
+  assert.equal(other().totals.get("g1")?.published, 96);
+  assert.equal(preview(s).totals.get("g1")?.published, 24);
+  assert.equal(s.bookings.filter(b => b.resourceId === "cloud").length, 2);
+  assert.equal(meetingStage(multi(s), "multi"), "partial");
+  assert.ok(isCoordinatingWeek(current(s), now));
+});
+
+test("green-only online pool needs no day plan, respects inventory and leaves the picker after release", () => {
+  let s = withGreen(false);
+  const config = { groups: ["g1"], resourceIds: [], reservedRacks: [] };
+  const machines = ws(s).meeting!.green!;
+  for (const green of [[machines[0], machines[0]], [{ ...machines[0], cards: 0 }],
+    [{ ...machines[0], poolId: "green-a3-lingshu" }], [{ ...machines[0], resourceId: "server-02-0" }]]) {
+    assert.throws(() => act(s, "config", { ...config, green }));
+  }
+  assert.throws(() => act(s, "negotiate", { section: "day" }));
+  s = act(s, "save", { items: [greenTask("green-a3-lingshu", 8)] }, demoContact);
+  assert.throws(() => act(s, "config", { ...config, green: machines.slice(0, 1) }));
+  s = act(s, "negotiate");
+  const id = multi(s).demands[0].id;
+  const stale = structuredClone(s);
+  stale.resources.find(r => r.id === "cloud")!.hidden = true;
+  assert.throws(() => publish(stale, [id]));
+  s = publish(s, [id]);
+  assert.ok(!isCoordinatingWeek(current(s), now));
+  assert.equal(s.bookings.length, 2);
+  assert.ok(s.bookings.every(b => b.resourceId === "cloud" && b.status === "scheduled"));
 });
 
 test("an explicit day share counts once, pauses both owners for a multi task and carries both into the next week", () => {

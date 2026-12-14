@@ -2,6 +2,9 @@ import type { Actor, Booking, Resource, State, UsageRequest, WeeklyPlan, WeeklyS
 import type { TimelineRange } from "./schedule";
 import { overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
 import { blueA5, meetsRackRequirement, overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { intakePoolOf } from "./weekly-intake";
+import { weeklyMultiOverrides } from "./priority";
+import { isReserved } from "./weekly-meeting";
 
 export type ScheduleMove = { bookingId: string; resourceId: string };
 type AffectedInterval = Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt">;
@@ -80,15 +83,28 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
     destinations.set(booking.id, target.id);
     if (request.weeklyPlanId) {
       const plan = s.weeklyPlans.find(p => p.id === request.weeklyPlanId);
+      if (plan?.v3?.workflow === "intake" && booking.weeklyUse === "multi") {
+        const id = intakePoolOf(source), pool = id && plan.v3.pools[id];
+        if (!pool || intakePoolOf(target) !== id || !pool.multiResourceIds?.includes(target.id)
+          || pool.cards[target.id] < pool.cards[source.id])
+          return rejected(`${target.ip} 须在本周参与的同一多机资源池内，且可用卡数不能减少。`);
+        continue;
+      }
       const section = plan?.v2?.sections.multi;
       const snapshot = section?.published;
-      const slot = snapshot?.slots.find(slot => slot.startAt === booking.startAt && slot.endAt === booking.endAt);
+      const demand = snapshot?.demands.find(d => d.id === request.weeklyDemandId);
+      const slot = snapshot?.slots.find(slot => demand?.slotIds.includes(slot.id) &&
+        slot.startAt === booking.startAt && slot.endAt === booking.endAt);
       const allocation = snapshot?.allocations.find(a => a.slotId === slot?.id && a.demandId === request.weeklyDemandId
         && a.resourceIds.includes(source.id));
-      const demand = snapshot?.demands.find(d => d.id === allocation?.demandId);
       if (!plan || section?.status !== "published" || !slot || !allocation || !demand)
         return rejected("周多机排期正在重新编排，或已拆分为部分时段。请核对周计划后重试。");
-      if (!blueA5(target) || !plan.resourceIds?.includes(target.id))
+      if (demand.poolId && demand.poolId !== "blue-a5") {
+        const machines = plan.v2?.meeting?.green?.filter(m => m.poolId === demand.poolId);
+        const from = machines?.find(m => m.resourceId === source.id), to = machines?.find(m => m.resourceId === target.id);
+        if (!from || !to || intakePoolOf(target) !== demand.poolId || to.cards < from.cards)
+          return rejected("请换到本周同资源池、可用卡数不少于原机的机器。");
+      } else if (!blueA5(target) || !plan.resourceIds?.includes(target.id) || isReserved(plan, target))
         return rejected(`${target.ip} 不在此周计划的资源池内。`);
       // Rebuilding uses one published group for every machine and slot of this demand.
       if (booking.groupId !== demand.groupId || request.groupId !== demand.groupId)
@@ -211,6 +227,7 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
     const resource = resources.get(b.resourceId)!;
     const overlapsBooking = scheduled.find(other => {
       if (other.id === id || other.resourceId !== b.resourceId || !overlaps(b, other)) return false;
+      if (weeklyMultiOverrides(b, other)) return false;
       const left = requests.get(b.requestId), right = requests.get(other.requestId);
       if (other.priority !== b.priority || left?.weeklySection === "multi" || right?.weeklySection === "multi") return true;
       if (b.sharedRoutine || other.sharedRoutine)

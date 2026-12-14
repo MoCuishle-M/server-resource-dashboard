@@ -61,6 +61,32 @@ class ServerScheduleTests(unittest.TestCase):
                     ]
                 self.assertEqual(sync.project(state, targets)[ip]["slots"], expected)
 
+    def test_weekly_multi_pauses_and_restores_routine(self):
+        ip = "192.0.2.5"
+        targets = {ip: {"id": "r1", "site_ip": ip}}
+        common = {"resourceId": "r1", "status": "scheduled"}
+        first, start, end, last = [f"2030-01-07T{hour}:00:00.000Z" for hour in (12, 13, 14, 15)]
+        state = {
+            "requests": [{"id": "routine", "weeklySection": "day"}, {"id": "task", "weeklySection": "multi"}],
+            "groups": [{"id": f"g{i}", "name": f"组{i}"} for i in (1, 2, 3)],
+            "resources": [{"id": "r1", "ip": ip, "deleted": False, "status": "available", "sharingMode": "exclusive"}],
+            "bookings": [
+                {**common, "requestId": "routine", "groupId": group, "priority": "normal",
+                 "startAt": first, "endAt": last, "weeklyUse": "regular", "sharedRoutine": True}
+                for group in ("g1", "g2")
+            ] + [{**common, "requestId": "task", "groupId": "g3", "priority": "normal",
+                  "startAt": start, "endAt": end, "weeklyUse": "multi"}],
+        }
+        self.assertEqual(sync.project(state, targets)[ip]["slots"], [
+            [sync.epoch(first), sync.epoch(start), ["组1", "组2"], [], ""],
+            [sync.epoch(start), sync.epoch(end), ["组3"], ["组3"], ""],
+            [sync.epoch(end), sync.epoch(last), ["组1", "组2"], [], ""],
+        ])
+        state["bookings"][-1]["status"] = "cancelled"
+        self.assertEqual(sync.project(state, targets)[ip]["slots"], [
+            [sync.epoch(first), sync.epoch(last), ["组1", "组2"], [], ""],
+        ])
+
     @unittest.skipUnless(shutil.which("curl"), "requires curl for loopback HTTP verification")
     def test_sync_token_and_json_round_trip_through_curl(self):
         token = "local_test_token_" + "z" * 32

@@ -95,6 +95,7 @@ export type Booking = {
   dedicated?: true;
   // Only the co-assigned day bookings share. The inventory mode stays unchanged.
   sharedRoutine?: true;
+  weeklyUse?: "regular" | "multi";
   status: "scheduled" | "cancelled" | "preempted" | "released";
   parentId: string;
   createdAt: string;
@@ -212,6 +213,8 @@ export type WeeklyExcelPool = {
   cards: Record<string, number>;
   extraWindows: WeeklyPeriod[];
   multiWindows?: WeeklyPeriod[];
+  regularResourceIds?: string[];
+  multiResourceIds?: string[];
 };
 export type WeeklyExcelDemand = {
   id: string;
@@ -222,6 +225,7 @@ export type WeeklyExcelDemand = {
   purpose: string;
   user: string;
   timing: string;
+  slotIds?: string[];
   actual?: number;
   shareCount?: number;
   share?: boolean;
@@ -243,6 +247,17 @@ export type WeeklyExcelDraft = {
   decisions: Record<string, string>;
 };
 export type WeeklyExcelPlan = {
+  // Derived for contacts before hiding other groups' submissions.
+  hasEntries?: boolean;
+  workflow?: "intake";
+  summarySyncedAt?: string;
+  summary?: {
+    regular: { resourceId: string; groupIds: string[] }[];
+    multi: {
+      demandId: string; poolId: WeeklyPoolId; rack: string; groupId: string; purpose: string;
+      user: string; priority: boolean; quantity: number; startAt: string; endAt: string;
+    }[];
+  };
   inputVersion: number;
   pools: Partial<Record<WeeklyPoolId, WeeklyExcelPool>>;
   regular: WeeklyExcelRow[];
@@ -252,6 +267,7 @@ export type WeeklyExcelPlan = {
 };
 export type WeeklySlot = { id: string; label: string; startAt: string; endAt: string; enabled: boolean; saturdayDay: boolean };
 export type WorkspaceDemand = {
+  poolId?: MeetingPool;
   requestedSlotIds?: string[];
   operator?: { name: string };
   taskTags?: string[];
@@ -274,8 +290,11 @@ export type WorkspaceSection = {
   rows: WeeklyServerRow[]; confirmations: WeeklyPlan["confirmations"]; published?: WorkspaceSnapshot;
 };
 export type RoutineShare = { resourceId: string; groupIds: [string, string] };
+export type GreenPool = "green-a3-bare" | "green-a3-lingshu";
+export type MeetingPool = "blue-a5" | GreenPool;
+export type GreenMachine = { resourceId: string; poolId: GreenPool; cards: number };
 export type WeeklyWorkspace = {
-  meeting?: { reservedRacks: string[]; dayShares?: RoutineShare[] };
+  meeting?: { reservedRacks: string[]; dayShares?: RoutineShare[]; green?: GreenMachine[] };
   routineReassignments?: (Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt"> & { fromGroupId: string })[];
   modelTags?: WorkspaceModelTag[];
   setup?: { completedAt: string; by: string };

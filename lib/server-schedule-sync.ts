@@ -30,7 +30,7 @@ export function serverScheduleProjection(s: State, targets: string[], now: strin
   const bookings = s.bookings.filter(b => ids.has(b.resourceId) && b.status === "scheduled" && b.endAt > cutoff)
     .map(b => ({
       id: b.id, resourceId: b.resourceId, requestId: b.requestId, priority: b.priority, groupId: b.groupId,
-      startAt: b.startAt, endAt: b.endAt, status: b.status, sharedRoutine: b.sharedRoutine,
+      startAt: b.startAt, endAt: b.endAt, status: b.status, sharedRoutine: b.sharedRoutine, weeklyUse: b.weeklyUse,
     }));
   const requests = new Set(bookings.map(b => b.requestId)), groups = new Set(bookings.map(b => b.groupId));
   const published = s.weeklyPlans.filter(p => p.v3?.published && p.endAt && p.endAt > now)

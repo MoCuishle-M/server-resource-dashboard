@@ -91,7 +91,7 @@ export default function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: Publi
         <div className="weekly-actions">
           {canWrite && <><button className="button" disabled={busy || dirty} onClick={() => edit("day")}>填写白天需求</button>
             <button className="button primary" disabled={busy || dirty} onClick={() => edit("multi")}>填写多机需求</button></>}
-          {admin && <button className="button" disabled={busy || fileBusy} onClick={() => void downloadExcel("demands")}>导出需求 Excel</button>}
+          {admin && active && <button className="button" disabled={busy || fileBusy} onClick={() => void downloadExcel("demands")}>导出需求 Excel</button>}
           {admin && collecting && <button className="button" disabled={busy || dirty || !enabled.length} onClick={() => action("close", {}, "需求已锁定，可导出 Excel")}>结束收集，进入 Excel 编排</button>}
         </div>
       </div>
@@ -144,9 +144,9 @@ export default function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: Publi
     </details>}
     {contact && w.published && <ContactSchedule s={s} p={p} />}
 
-    {admin && (drafting || w.published) && <section className="panel">
+    {admin && drafting && <section className="panel">
       <div className="section-heading"><div><h3>Excel 编排与核对</h3><p className="muted">下载回传模板，填写「分配明细」后上传核对。有缺口时填写「处置说明」。</p></div><div className="weekly-actions">
-        <button className="button" disabled={busy || fileBusy || !!candidate} onClick={() => void downloadExcel("planning")}>{w.published ? "下载已发布 Excel" : "下载回传模板"}</button>
+        <button className="button" disabled={busy || fileBusy || !!candidate} onClick={() => void downloadExcel("planning")}>下载回传模板</button>
         {drafting && <button className="button" disabled={busy || fileBusy || !!candidate} onClick={() => { if (window.confirm("重新收集将使已导出的 Excel 和当前草稿失效，是否继续？")) void action("reopen"); }}>重新开放收集</button>}
       </div></div>
       {drafting && <Field label="上传编排 Excel"><input type="file" aria-label="上传编排 Excel" accept=".xlsx" disabled={busy || fileBusy} onChange={async e => {

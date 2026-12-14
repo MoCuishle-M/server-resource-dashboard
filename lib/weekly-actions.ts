@@ -237,6 +237,7 @@ function visibleWorkspace(p: WeeklyPlan, hidden: Set<string>, contact: boolean, 
     return sec;
   };
   w.sections = { day: safe(w.sections.day), multi: safe(w.sections.multi) };
+  if (w.meeting?.green) w.meeting.green = contact ? w.meeting.green.filter(m => !hidden.has(m.resourceId)) : [];
   if (w.meeting?.dayShares) {
     if (!contact) delete w.meeting.dayShares;
     else w.meeting.dayShares = w.meeting.dayShares.filter(x => !hidden.has(x.resourceId));
@@ -261,7 +262,7 @@ export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyP
   return {
     weeklyDemands: visible.map(d => own(d.id) ? d : { ...d, applicantId: "", reason: "", timeNote: "", shareNote: "", shareWithDemandIds: [], lines: d.lines.map(l => ({ ...l, preferredResourceIds: [] })) }),
     weeklyPlans: plans.map(p => ({ ...p,
-      ...(p.v3 ? { v3: publicWeeklyExcel(p.v3, actor) } : {}),
+      ...(p.v3 ? { v3: publicWeeklyExcel(p.v3, actor, hidden) } : {}),
       ...(p.v2 ? { v2: visibleWorkspace(p, hidden, contact, actor.groupId) } : {}),
       resourceIds: p.resourceIds?.filter(id => !hidden.has(id)),
       clearedResourceIds: p.clearedResourceIds?.filter(id => !hidden.has(id)),
