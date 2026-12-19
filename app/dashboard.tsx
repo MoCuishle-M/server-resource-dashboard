@@ -86,6 +86,7 @@ import WeeklyPlanning from "./weekly-workspace";
 import WeeklyAllocation from "./weekly-allocation";
 import type { WeeklySectionName } from "@/lib/types";
 import WeeklyMeeting from "./weekly-meeting";
+import { canImportSchedule } from "@/lib/weekly-meeting";
 import ScheduleWorkbookImport from "./schedule-workbook-import";
 import { meetingDemo } from "@/lib/meeting-demo";
 import { extensionResourceIds } from "@/lib/request-extension";
@@ -1095,7 +1096,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 {chinaDate()}
                 <span>UTC+8</span>
               </span>
-              {admin && view === "schedule" && <button className="button" onClick={() => setScheduleImport(true)}>排期导入</button>}
+              {s && admin && view === "schedule" && s.weeklyPlans.some(p => canImportSchedule(p, s.now)) && <button className="button" onClick={() => setScheduleImport(true)}>排期导入</button>}
               {canApply && view !== "weekly" && <button className="button primary" onClick={() => openRequest([], view === "schedule" ? scheduleRange : undefined)}>
                 <Plus size={17} />
                 申请资源

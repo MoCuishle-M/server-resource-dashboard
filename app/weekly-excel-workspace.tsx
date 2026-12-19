@@ -1,7 +1,6 @@
 "use client";
 
 import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactElement } from "react";
-import { calendarRange, shiftDate } from "@/lib/schedule";
 import { chinaStamp } from "@/lib/weekly-workspace";
 import {
   currentWeeklyWindowRules, inferredWeeklyCards, previousWeeklyRegular, rackKey, rackName, validateWeeklyExcel, weeklyBlockers, weeklyDayCapacity, weeklyDayShareCount,
@@ -24,43 +23,7 @@ function Field({ label, children }: { label: string; children: ReactElement<{ id
   return <div className="field weekly-excel-field"><label htmlFor={id}>{label}</label>{cloneElement(children, { id })}</div>;
 }
 
-export default function WeeklyExcelWorkspace({ state: s, busy, onAction: run, onDirty, onHistory }: {
-  state: PublicState; busy: boolean; onAction: Run; onDirty: (value: boolean) => void; onHistory: () => void;
-}) {
-  const plans = s.weeklyPlans.filter(p => p.v3).sort((a, b) => b.weekStart.localeCompare(a.weekStart));
-  const admin = s.actor.role === "admin";
-  const [selection, select] = useState(() => admin ? "" : (plans.find(p =>
-    p.status === "collecting" && !p.v3?.published && p.endAt! > s.now && weeklyPoolIds.some(id => p.v3?.pools[id])) ?? plans[0])?.id ?? "");
-  const [dirty, setDirty] = useState(false);
-  const p = plans.find(p => p.id === selection || p.weekStart === selection) ?? plans[0];
-  let monday = china(calendarRange(china(s.now).slice(0, 10), "week").startAt).slice(0, 10);
-  while (s.weeklyPlans.some(p => p.weekStart === monday)) monday = shiftDate(monday, 7);
-  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
-
-  return <div className="weekly-workspace weekly-excel">
-    <section className="panel workspace-hub">
-      <div><h2>周需求与 Excel 排期</h2><p>{admin ? "填写诉求、协商和导出，在 Excel 编排后回传核对。" : "查看开放时段和本组排期，在收集期间填写或修改本组诉求。"}</p></div>
-      <div className="weekly-actions">
-        {!!plans.length && <Field label="排期周"><select value={p?.id} onChange={e => {
-          if (!dirty || window.confirm("切换计划将放弃未保存的输入，是否继续？")) { setDirty(false); select(e.target.value); }
-        }}>{plans.map(p => <option key={p.id} value={p.id}>{p.weekStart} 周{p.v3?.published ? " · 已发布" : ""}</option>)}</select></Field>}
-        {s.weeklyPlans.some(p => p.v2) && <button className="button" disabled={dirty} onClick={onHistory}>旧版周计划</button>}
-      </div>
-    </section>
-    {admin && <form className="panel weekly-excel-create" onSubmit={async e => {
-      e.preventDefault();
-      const weekStart = field(new FormData(e.currentTarget), "weekStart");
-      if (await run({ type: "weekly.v3.create", weekStart }, "周计划已创建")) select(weekStart);
-    }}>
-      <Field label="新计划起始日期（周一）"><input type="date" name="weekStart" required defaultValue={monday} key={monday} /></Field>
-      <button className="button primary" disabled={busy || dirty}>创建周计划</button>
-    </form>}
-    {p ? <WeeklyExcelPlan key={p.id} s={s} p={p} busy={busy} run={run} onDirty={setDirty} />
-      : <section className="panel"><p className="muted">暂无 Excel 周计划。管理员启用资源池后，各组可在这里填写需求。</p></section>}
-  </div>;
-}
-
-export function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: PublicState; p: WeeklyPlan; busy: boolean; run: Run; onDirty: (value: boolean) => void }) {
+export default function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: PublicState; p: WeeklyPlan; busy: boolean; run: Run; onDirty: (value: boolean) => void }) {
   const w = p.v3!, admin = s.actor.role === "admin", active = !w.published && p.endAt! > s.now;
   const contact = s.actor.role === "contact";
   const collecting = active && p.status === "collecting", drafting = active && p.status === "draft";
@@ -111,7 +74,6 @@ export function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: PublicState; 
       {weeklyWindowRules(p) >= 3
         ? <p>常态分配在 {china(range.startAt)} 交接。本周一 12:00–14:00 的多机时段归本周。</p>
         : <p>本周 {china(range.startAt)} 接手，周一 09:00–14:00 执行上一周安排。</p>}
-      {admin && w.published && <SyncProgress p={p} demo={s.demo} />}
     </section>
 
     {admin && collecting && <details className="panel weekly-excel-pool" open={!enabled.length || undefined}>
@@ -129,7 +91,7 @@ export function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: PublicState; 
         <div className="weekly-actions">
           {canWrite && <><button className="button" disabled={busy || dirty} onClick={() => edit("day")}>填写白天需求</button>
             <button className="button primary" disabled={busy || dirty} onClick={() => edit("multi")}>填写多机需求</button></>}
-          {admin && <button className="button" disabled={busy || fileBusy} onClick={() => void downloadExcel("demands")}>导出需求 Excel</button>}
+          {admin && active && <button className="button" disabled={busy || fileBusy} onClick={() => void downloadExcel("demands")}>导出需求 Excel</button>}
           {admin && collecting && <button className="button" disabled={busy || dirty || !enabled.length} onClick={() => action("close", {}, "需求已锁定，可导出 Excel")}>结束收集，进入 Excel 编排</button>}
         </div>
       </div>
@@ -182,9 +144,9 @@ export function WeeklyExcelPlan({ s, p, busy, run, onDirty }: { s: PublicState; 
     </details>}
     {contact && w.published && <ContactSchedule s={s} p={p} />}
 
-    {admin && (drafting || w.published) && <section className="panel">
+    {admin && drafting && <section className="panel">
       <div className="section-heading"><div><h3>Excel 编排与核对</h3><p className="muted">下载回传模板，填写「分配明细」后上传核对。有缺口时填写「处置说明」。</p></div><div className="weekly-actions">
-        <button className="button" disabled={busy || fileBusy || !!candidate} onClick={() => void downloadExcel("planning")}>{w.published ? "下载已发布 Excel" : "下载回传模板"}</button>
+        <button className="button" disabled={busy || fileBusy || !!candidate} onClick={() => void downloadExcel("planning")}>下载回传模板</button>
         {drafting && <button className="button" disabled={busy || fileBusy || !!candidate} onClick={() => { if (window.confirm("重新收集将使已导出的 Excel 和当前草稿失效，是否继续？")) void action("reopen"); }}>重新开放收集</button>}
       </div></div>
       {drafting && <Field label="上传编排 Excel"><input type="file" aria-label="上传编排 Excel" accept=".xlsx" disabled={busy || fileBusy} onChange={async e => {

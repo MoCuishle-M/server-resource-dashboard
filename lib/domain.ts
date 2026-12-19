@@ -13,7 +13,7 @@ import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
 import { resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
-import { protectedRange, reflectReassignment } from "./weekly-publication";
+import { protectedRange, reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
 import { applyWeeklyExcelAction } from "./weekly-excel-actions";
@@ -240,6 +240,27 @@ export function mutate(
     if (!admin && r.resourceIds.some(id => s.resources.some(resource => resource.id === id && resource.hidden)))
       fail("该申请需要由管理员处理", 403);
   }
+  function cancelWeeklyRanges(
+    r: UsageRequest,
+    cuts: Pick<Booking, "resourceId" | "groupId" | "startAt" | "endAt">[],
+    requested: Pick<Booking, "startAt" | "endAt">,
+  ) {
+    if (!r.weeklyPlanId || !cuts.length) return;
+    const planId = r.weeklyPlanId;
+    const p = s.weeklyPlans.find(plan => plan.id === planId);
+    if (p?.v2?.meeting && r.weeklySection === "multi") {
+      // Cancelling a multi task must not suppress the same group's underlying routine.
+      for (const cut of cuts) restoreRoutineAfterCancellation(s, p, r, cut.resourceId, cut, actor, now);
+      return;
+    }
+    if (p?.v2?.meeting && r.weeklySection === "day") {
+      // Include gaps covered by multi tasks inside the cancelled routine interval.
+      const ids = new Set(cuts.map(cut => cut.resourceId));
+      suppressWorkspaceRanges(s, [...ids].map(resourceId => ({ planId, resourceId, groupId: r.groupId, ...requested })));
+      return;
+    }
+    suppressWorkspaceRanges(s, cuts.map(cut => ({ ...cut, planId })));
+  }
   function validateTimeBlocks(resource: Resource, range: { startAt: string; endAt: string }) {
     const blocks = overlappingTimeBlocks(resource, range);
     if (blocks.length) fail(`${resource.name} 在所选时段有${blocks.map(timeBlockTitle).join("、")}，请调整服务器或时间`, 409);
@@ -258,7 +279,7 @@ export function mutate(
       validateTimeBlocks(resource, { startAt, endAt });
       if (s.bookings.some(b => b.resourceId === id && b.requestId !== r.id
         && b.status === "scheduled" && overlaps(b, { startAt, endAt })
-        && (resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
+        && (b.sharedRoutine || resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
           || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId)) || priorityRank[b.priority] !== priorityRank[r.priority])))
         fail(`${resource.name} 在延长时段已有预约，请调整结束时间或先协调资源`, 409);
     }
@@ -421,7 +442,7 @@ export function mutate(
   }
   if (action.type.startsWith("weekly.")) {
     if (action.type.startsWith("weekly.v3.")) applyWeeklyExcelAction(s, actor, action, now, { fail, audit });
-    else if (action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("请使用 Excel 周计划流程", 409);
+    else if (action.type !== "weekly.meeting.start" && action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("该周的排期方式已更新，请重新打开计划", 409);
     else if (action.type.startsWith("weekly.v2.")) applyWorkspaceAction(s, actor, action, now, { fail, audit });
     else if (action.type.startsWith("weekly.table.")) applyWeeklyTableAction(s, actor, action, now, { fail, audit });
     else applyWeeklyAction(s, actor, action, now, { fail, audit });
@@ -912,7 +933,7 @@ export function mutate(
             fail("只能抢占优先级低于当前任务的预约", 409);
           for (const b of conflicts) {
             const old = { ...b };
-            if (resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
+            if (b.sharedRoutine || resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
               audit("高优任务抢占", "booking", b.id,
                 `${s.resources.find(x => x.id === b.resourceId)!.name}：低优排期保留，重叠时段暂不可用：${note}`,
                 old, { booking: b, blockedByRequestId: r.id, startAt: effectiveStart > b.startAt ? effectiveStart : b.startAt,
@@ -1125,14 +1146,12 @@ export function mutate(
       if (start < Date.parse(now)) fail("不能取消已经过去的时间段");
       if (start < Date.parse(r.startAt) || end > Date.parse(r.endAt))
         fail("取消时间必须在原申请范围内");
-      const plan = partialCancellationPlan(s.bookings, r.id, resourceIds, {
-        startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString(),
-      });
+      const requested = { startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString() };
+      const plan = partialCancellationPlan(s.bookings, r.id, resourceIds, requested);
       if (!plan.length) fail("所选时间内没有可取消的有效预约，请刷新后重试", 409);
       const before = { ...r };
       for (const { booking: b, cancelled, retained } of plan) {
         const old = { ...b };
-        if (r.weeklyPlanId) suppressWorkspaceRanges(s, [{ ...cancelled, resourceId: b.resourceId, groupId: b.groupId, planId: r.weeklyPlanId }]);
         // Preserve only the cancelled intersection as history; the tails remain active.
         Object.assign(b, cancelled, { status: "cancelled", updatedAt: now });
         const tails = retained.map(range => ({
@@ -1144,6 +1163,9 @@ export function mutate(
           `${s.resources.find(x => x.id === b.resourceId)?.name} 取消 ${new Date(Date.parse(cancelled.startAt) + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ")} 至 ${new Date(Date.parse(cancelled.endAt) + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ")}（北京时间）：${note}`,
           old, { cancelled: b, retained: tails });
       }
+      cancelWeeklyRanges(r, plan.map(({ booking, cancelled }) => ({
+        resourceId: booking.resourceId, groupId: booking.groupId, ...cancelled,
+      })), requested);
       if (!s.bookings.some(b => b.requestId === r.id && b.status === "scheduled" && b.endAt > now)) {
         r.status = "cancelled";
         delete r.pendingExtension;
@@ -1167,9 +1189,10 @@ export function mutate(
         fail("该申请已经全部结束", 409);
       r.status = "cancelled";
       delete r.pendingExtension;
+      const cuts = future.map(b => ({ resourceId: b.resourceId, groupId: b.groupId,
+        startAt: b.startAt < now ? now : b.startAt, endAt: b.endAt }));
       for (const b of future) {
         const old = { ...b };
-        if (r.weeklyPlanId) suppressWorkspaceRanges(s, [{ resourceId: b.resourceId, groupId: b.groupId, startAt: b.startAt < now ? now : b.startAt, endAt: b.endAt, planId: r.weeklyPlanId }]);
         if (b.startAt < now) {
           b.endAt = now;
           b.status = "released";
@@ -1184,6 +1207,7 @@ export function mutate(
           b,
         );
       }
+      cancelWeeklyRanges(r, cuts, { startAt: r.startAt < now ? now : r.startAt, endAt: r.endAt });
       audit(
         "取消申请",
         "request",

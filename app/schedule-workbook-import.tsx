@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { PublicState } from "@/lib/types";
 import type { readWeeklyExcelWorkbook } from "@/lib/weekly-excel-file";
+import { canImportSchedule } from "@/lib/weekly-meeting";
 import { validateIntakeWorkbook } from "@/lib/weekly-intake";
 import { currentWeeklyWindowRules, weeklyRowLabels } from "@/lib/weekly-excel-plan";
 import { Dialog, groupName, type Run } from "./meeting-forms";
@@ -13,7 +14,7 @@ export default function ScheduleWorkbookImport({ s, busy, run, close }: { s: Pub
   const [candidate, setCandidate] = useState<Workbook>();
   const [selected, setSelected] = useState("");
   const [reading, setReading] = useState(false), [error, setError] = useState("");
-  const plans = s.weeklyPlans.filter(p => p.v3?.workflow === "intake" && p.status === "draft" && p.endAt! > s.now)
+  const plans = s.weeklyPlans.filter(p => canImportSchedule(p, s.now))
     .sort((a, b) => b.weekStart.localeCompare(a.weekStart));
   const plan = plans.find(p => p.id === (candidate?.planId ?? selected)) ?? plans[0];
   const saved = plan?.v3?.draft;

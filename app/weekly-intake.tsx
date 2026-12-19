@@ -54,7 +54,7 @@ export default function WeeklyIntake({ s, p, busy, run, onDirty, openSchedule }:
     <section className="panel weekly-intake-head">
       <div><h2>每周需求与排期</h2><p className="muted">{w.summarySyncedAt ? "已同步简表" : w.published ? "正式排期已导入" : !active ? "本周已结束" : collecting ? "收集与协商" : "Excel 编排中"}</p></div>
       {admin && <div className="weekly-actions">
-        {Object.keys(w.pools).length > 0 && <button type="button" className="button" disabled={busy || downloading} onClick={download}>导出 Excel</button>}
+        {active && Object.keys(w.pools).length > 0 && <button type="button" className="button" disabled={busy || downloading} onClick={download}>导出 Excel</button>}
         {collecting && Object.keys(w.pools).length > 0 && <button type="button" className="button primary" disabled={busy || !!missing} onClick={() => write(p, run, "close", {}, "已结束收集，可以导出 Excel 编排")}>结束收集</button>}
         {active && !collecting && <button type="button" className="button" disabled={busy} onClick={() => write(p, run, "reopen", {}, "已重新开放收集")}>重新开放收集</button>}
         {w.published && <button type="button" className="button primary" disabled={busy} onClick={() => write(p, run, "syncSummary", {}, "已按使用排期同步简表")}>排期同步</button>}

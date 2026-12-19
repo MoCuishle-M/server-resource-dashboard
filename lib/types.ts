@@ -185,6 +185,8 @@ export type WeeklyAllocation = {
   note: string;
 };
 export type WeeklyPlan = {
+  // Derived before redacting hidden machines from a contact's history.
+  hasBlueRoutine?: boolean;
   v3?: WeeklyExcelPlan;
   v2?: WeeklyWorkspace;
   endAt?: string;
@@ -247,6 +249,8 @@ export type WeeklyExcelDraft = {
   decisions: Record<string, string>;
 };
 export type WeeklyExcelPlan = {
+  // Derived for contacts before hiding other groups' submissions.
+  hasEntries?: boolean;
   workflow?: "intake";
   summarySyncedAt?: string;
   summary?: {
@@ -265,6 +269,8 @@ export type WeeklyExcelPlan = {
 };
 export type WeeklySlot = { id: string; label: string; startAt: string; endAt: string; enabled: boolean; saturdayDay: boolean };
 export type WorkspaceDemand = {
+  manualResourceIds?: string[];
+  poolId?: MeetingPool;
   requestedSlotIds?: string[];
   operator?: { name: string };
   taskTags?: string[];
@@ -286,8 +292,12 @@ export type WorkspaceSection = {
   status: WeeklyPlan["status"]; demands: WorkspaceDemand[]; allocations: WorkspaceAllocation[];
   rows: WeeklyServerRow[]; confirmations: WeeklyPlan["confirmations"]; published?: WorkspaceSnapshot;
 };
+export type RoutineShare = { resourceId: string; groupIds: [string, string] };
+export type GreenPool = "green-a3-bare" | "green-a3-lingshu";
+export type MeetingPool = "blue-a5" | GreenPool;
+export type GreenMachine = { resourceId: string; poolId: GreenPool; cards: number };
 export type WeeklyWorkspace = {
-  meeting?: { reservedRacks: string[] };
+  meeting?: { reservedRacks: string[]; dayShares?: RoutineShare[]; green?: GreenMachine[] };
   routineReassignments?: (Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt"> & { fromGroupId: string })[];
   modelTags?: WorkspaceModelTag[];
   setup?: { completedAt: string; by: string };

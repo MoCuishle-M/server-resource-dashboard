@@ -1,7 +1,8 @@
 import type { Actor, State, UsageRequest, WeeklyPlan, WeeklyServerRow, WorkspaceDemand } from "./types";
 import type { TimelineRange } from "./schedule";
-import { overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
-import { isReserved, meetingMulti, meetingRoutine, routineIntervals } from "./weekly-meeting";
+import { overlaps, routineRanges, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { overlappingTimeBlocks } from "./resource-time-blocks";
+import { isReserved, meetingMulti, meetingPools, meetingRoutine, routineIntervals } from "./weekly-meeting";
 
 type Fail = (msg: string, status?: number) => never;
 
@@ -13,16 +14,22 @@ function add(
   entry: Pick<UsageRequest, "groupId" | "purpose" | "weeklyDemandId" | "priority" | "weeklySection">,
   resourceId: string,
   ranges: TimelineRange[],
+  sharedRoutine = false,
+  original?: UsageRequest,
 ) {
   if (!ranges.length) return;
-  const requestId = crypto.randomUUID();
-  s.requests.push({
+  const requestId = original?.id ?? crypto.randomUUID();
+  // A multi task may already cover the start of the week. Only the initial
+  // routine application spans the week. A fallback fragment keeps its own bounds.
+  const initialDay = entry.weeklySection === "day" && !p.v2!.sections.day.published;
+  const dayStart = initialDay && p.v2!.startAt > now ? p.v2!.startAt : now;
+  if (!original) s.requests.push({
     id: requestId,
     weeklyPlanId: p.id,
     ...entry,
     resourceIds: [resourceId],
-    startAt: ranges[0].startAt,
-    endAt: ranges[ranges.length - 1].endAt,
+    startAt: initialDay ? dayStart : ranges[0].startAt,
+    endAt: initialDay ? p.endAt! : ranges[ranges.length - 1].endAt,
     status: "approved",
     applicantId: actor.userId,
     applicantName: actor.displayName,
@@ -40,7 +47,8 @@ function add(
       purpose: entry.purpose,
       startAt,
       endAt,
-      priority: entry.priority,
+      priority: original?.priority ?? entry.priority,
+      ...(sharedRoutine ? { sharedRoutine: true } : {}),
       status: "scheduled",
       parentId: "",
       createdAt: now,
@@ -52,7 +60,8 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
   const w = p.v2!,
     day = w.sections.day;
   if (day.published) fail("常态分配已生效，请到使用排期调整", 409);
-  const { groups, shortage, noGuarantee } = meetingRoutine(s, p, now);
+  const { groups, shortage, noGuarantee, invalidManual, releaseAll } = meetingRoutine(s, p, now);
+  if (invalidManual) fail("手选机器已不可用，请重新选机或恢复自动分配", 409);
   if (noGuarantee) fail("常占柜本周没有可全时使用的机器", 409);
   if (shortage) fail("协商数超出可分配台数，请先调整", 409);
   const rows: WeeklyServerRow[] = [];
@@ -70,13 +79,9 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
       row.assignments.push({ groupId, purpose: d?.title || "常态分配", demandId: d?.id });
     }
   }
-  if (!rows.length) fail("尚无常态分配");
+  if (!rows.length && !releaseAll) fail("尚无常态分配");
   for (const row of rows) {
     const r = s.resources.find((x) => x.id === row.resourceId)!;
-    if (row.assignments.length > 1) {
-      r.sharingMode = "shared";
-      r.updatedAt = now;
-    }
     const pieces = routineIntervals(s, p, r, now);
     for (const a of row.assignments)
       add(
@@ -87,6 +92,7 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
         { groupId: a.groupId, purpose: a.purpose, weeklyDemandId: a.demandId, priority: "normal", weeklySection: "day" },
         r.id,
         pieces,
+        row.assignments.length > 1,
       );
   }
   p.rows = structuredClone(rows);
@@ -118,15 +124,44 @@ function pauseRoutine(s: State, p: WeeklyPlan, id: string, slot: TimelineRange, 
   }
 }
 
+// Only undo the part of a published multi slot that was actually released.
+export function restoreRoutineAfterCancellation(
+  s: State, p: WeeklyPlan, q: UsageRequest, resourceId: string, released: TimelineRange, actor: Actor, now: string,
+) {
+  const w = p.v2!;
+  const row = w.sections.day.published?.rows.find(r => r.resourceId === resourceId);
+  const resource = s.resources.find(r => r.id === resourceId);
+  if (!row || !resource || resource.deleted || p.clearedResourceIds?.includes(resourceId)) return;
+  const snapshot = w.sections.multi.published;
+  const slot = snapshot?.slots.find(t => t.startAt === q.startAt && snapshot.allocations.some(a =>
+    a.demandId === q.weeklyDemandId && a.slotId === t.id && a.resourceIds.includes(resourceId)));
+  if (!slot) return;
+  const startAt = released.startAt < now ? now : released.startAt;
+  const endAt = released.endAt > slot.endAt ? slot.endAt : released.endAt;
+  if (startAt >= endAt) return;
+  const range = { startAt, endAt };
+  const free = subtractRanges(range, [
+    ...s.bookings.filter(b => b.resourceId === resourceId && b.status === "scheduled" && overlaps(b, range)),
+    ...overlappingTimeBlocks(resource, range),
+  ]);
+  for (const window of free) {
+    for (const { groupId, purpose, demandId, startAt, endAt, original } of routineRanges(p, row, window, s.requests)) {
+      add(s, p, actor, now, { groupId, purpose: purpose || "常态分配", weeklyDemandId: demandId,
+        priority: "normal", weeklySection: "day" }, resourceId, [{ startAt, endAt }], row.assignments.length > 1, original);
+    }
+  }
+}
+
 export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string, selected: string[], fail: Fail) {
   const w = p.v2!,
     multi = w.sections.multi;
-  const { assignments } = meetingMulti(s, p, now);
+  const pools = new Map(meetingPools(p).map(id => [id, meetingMulti(s, p, now, id)]));
+  const assignments = new Map([...pools.values()].flatMap(r => [...r.assignments]));
   if (!selected.length || selected.some((id) => !assignments.has(id)))
     fail("所选任务已发布、时段已开始或机器不足，请重新核对", 409);
   const snapshot = (multi.published ??= {
     publishedAt: now,
-    slots: structuredClone(w.slots),
+    slots: structuredClone([...pools.values()].flatMap(r => r.times)),
     demands: [],
     allocations: [],
     rows: [],
@@ -134,12 +169,12 @@ export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string,
   for (const d of multi.demands.filter((d) => selected.includes(d.id))) {
     const ids = assignments.get(d.id)!;
     d.publishedAt = now;
-    d.negotiated = ids.length;
+    d.negotiated ??= d.desired;
     snapshot.demands.push(structuredClone(d));
-    for (const slot of w.slots.filter((t) => d.slotIds.includes(t.id))) {
+    for (const slot of snapshot.slots.filter((t) => d.slotIds.includes(t.id))) {
       snapshot.allocations.push({ demandId: d.id, slotId: slot.id, resourceIds: ids.slice(), locked: true });
       for (const id of ids) {
-        pauseRoutine(s, p, id, slot, now, fail);
+        if (!d.poolId || d.poolId === "blue-a5") pauseRoutine(s, p, id, slot, now, fail);
         add(
           s,
           p,
@@ -189,7 +224,7 @@ export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string)
     source.title = q.purpose;
     return;
   }
-  const slot = snap.slots.find((t) => t.startAt === q.startAt && t.endAt === q.endAt);
+  const slot = snap.slots.find((t) => source.slotIds.includes(t.id) && t.startAt === q.startAt && t.endAt === q.endAt);
   const allocation = snap.allocations.find((a) => a.slotId === slot?.id && a.demandId === source.id);
   if (!slot || !allocation) return;
   const ids = allocation.resourceIds.filter((id) => q.resourceIds.includes(id));
@@ -203,7 +238,9 @@ export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string)
     title: q.purpose,
     continuous: false,
     slotIds: [slot.id],
-    negotiated: ids.length,
+    negotiated: source.poolId && source.poolId !== "blue-a5"
+      ? (w.meeting.green ?? []).filter(m => ids.includes(m.resourceId)).reduce((n, m) => n + m.cards, 0)
+      : ids.length,
   };
   q.weeklyDemandId = segment.id;
   snap.demands.push(segment);

@@ -52,11 +52,22 @@ function SaveBar({ dirty, stale, busy, save, reset, children }: { dirty: boolean
 
 export default function WeeklyAllocationPage(props: Props) {
   const { state: s, planId, section = "day", onSelect, onBack } = props;
-  const plans = s.weeklyPlans.filter(p => p.v2 && !p.v2.meeting).sort((a, b) => b.weekStart.localeCompare(a.weekStart)), p = plans.find(p => p.id === planId) ?? plans[0];
+  const p = s.weeklyPlans.find(p => p.id === planId && p.v2 && !p.v2.meeting);
   const [dirty, setDirty] = useState(false);
   useEffect(() => { props.onDirty(dirty); return () => props.onDirty(false); }, [dirty, props.onDirty]);
   const change = (id: string, part: WeeklySectionName) => { if (dirty && !window.confirm("切换将放弃未保存的分配，是否继续？")) return; setDirty(false); onSelect(id, part); };
-  return <div className="weekly-workspace allocation-page"><section className="panel allocation-page-heading"><div><h2>A5 服务器分配表</h2><p>一台服务器一行，直接修改使用组与特殊用途。</p></div><div className="weekly-actions">{p && <><select aria-label="分配表排期周" value={p.id} onChange={e => change(e.target.value, section)}>{plans.map(p => <option value={p.id} key={p.id}>{p.weekStart} 周</option>)}</select><select aria-label="分配流程" value={section} onChange={e => change(p.id, e.target.value as WeeklySectionName)}><option value="day">白天常态分配</option><option value="multi">多机时段分配</option></select><button className="button" onClick={() => onBack(p.id, section)}>返回流程 · 确认发布</button></>}</div></section>
+  return <div className="weekly-workspace allocation-page">
+    <section className="panel allocation-page-heading">
+      <div><h2>A5 服务器分配表</h2><p>一台服务器一行，直接修改使用组与特殊用途。</p></div>
+      {p && <div className="weekly-actions">
+        <select aria-label="分配流程" value={section} onChange={e => change(p.id, e.target.value as WeeklySectionName)}>
+          <option value="day">白天常态分配</option><option value="multi">多机时段分配</option>
+        </select>
+        <button className="button" onClick={() => {
+          if (!dirty || window.confirm("返回周计划将放弃尚未保存的表格修改，是否继续？")) onBack(p.id, section);
+        }}>返回流程 · 确认发布</button>
+      </div>}
+    </section>
     {!p ? <section className="panel weekly-checks"><h3>暂无 A5 双流程周计划</h3><p>先在“每周需求与排期”创建计划并制定规则。</p></section> : !workspaceConfigured(p) ? <section className="panel weekly-checks"><h3>请先完成参与范围与规则</h3><p>管理员完成第一步后，接口人才可以提交需求，随后再进行服务器分配。</p><button className="button primary" onClick={() => onBack(p.id, section)}>返回第一步</button></section> : section === "day" ? <DaySheet key={`${p.id}/${s.actor.role}`} {...props} plan={p} onDirty={setDirty} /> : <MultiSheet key={`${p.id}/${s.actor.role}`} {...props} plan={p} onDirty={setDirty} />}
   </div>;
 }

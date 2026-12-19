@@ -4,7 +4,7 @@ import {
   weeklyPoolIds, weeklyPoolOf, weeklyRowLabels,
 } from "./weekly-excel-plan";
 import { subtractRanges } from "./weekly-workspace";
-import { canStartMeeting } from "./weekly-meeting";
+import { canStartMeeting, hasExcelEntries } from "./weekly-meeting";
 import { intakePool, intakePoolOf, intakePriorRoutine, intakeSlots, validateIntakeWorkbook } from "./weekly-intake";
 import type { Action, Actor, State, UsageRequest, WeeklyExcelPlan, WeeklyExcelRow, WeeklyPlan } from "./types";
 
@@ -48,7 +48,7 @@ export function publicWeeklyExcel(w: WeeklyExcelPlan, actor: Actor, hidden = new
   if (actor.role !== "contact") return { ...intake, inputVersion: 0, pools: {}, regular: [], demands: [],
     published: w.published && { draftId: "", publishedAt: w.published.publishedAt, hosts: [] } };
   return {
-    ...intake, inputVersion: w.inputVersion,
+    ...intake, inputVersion: w.inputVersion, hasEntries: hasExcelEntries(w),
     pools: Object.fromEntries(weeklyPoolIds.flatMap(id => {
       const pool = w.pools[id];
       return pool ? [[id, { ...pool, cards: {},
@@ -90,7 +90,7 @@ export function applyWeeklyExcelAction(s: State, actor: Actor, action: Action, n
   const w = p.v3!;
   if (action.type === "weekly.v3.startIntake") {
     needAdmin();
-    if (!canStartMeeting(s, p, now)) fail("仅空白周计划可开启新的需求收集", 409);
+    if (!canStartMeeting(s, p, now) || Object.keys(w.pools).length) fail("仅空白周计划可开启新的需求收集", 409);
     w.workflow = "intake";
     p.updatedAt = now;
     audit("开启每周需求收集", "weekly", p.id, p.weekStart);

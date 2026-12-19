@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { DomainError, mutate, serializePublic } from "./domain";
+import { hasExcelEntries } from "./weekly-meeting";
 import { enrollAdmin } from "./admin-enrollment";
 import { loadCurrentUseState, loadState, saveState } from "./repository";
 import type { Action, Actor } from "./types";
@@ -79,6 +80,11 @@ export async function act(request: Request) {
   if (!c.actor.userId) throw new DomainError(401, "请先登录");
   if (a.revision !== c.s.revision)
     throw new DomainError(409, "数据已更新，请刷新后重试");
+  if (a.type.startsWith("weekly.v3.")) {
+    const legacy = c.s.weeklyPlans.find(p => p.id === a.planId)?.v3;
+    if (a.type === "weekly.v3.create" || a.type === "weekly.v3.startIntake" || !legacy || !hasExcelEntries(legacy))
+      throw new DomainError(409, "新周已改用在线排期，请刷新后在「每周需求与排期」中设置分配范围");
+  }
   const next = mutate(c.s, c.actor, a);
   await saveState(c.db, c.s, next);
   return serializePublic(

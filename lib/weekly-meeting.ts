@@ -1,7 +1,10 @@
 import type {
   Booking,
+  MeetingPool,
   Resource,
+  RoutineShare,
   State,
+  WeeklyExcelPlan,
   WeeklyPlan,
   WeeklyServerRow,
   WeeklySlot,
@@ -12,6 +15,8 @@ import { blueA5, makeWeeklySlots, overlaps, subtractRanges, workspaceRange } fro
 import { overlappingTimeBlocks } from "./resource-time-blocks";
 import { shiftDate } from "./schedule";
 import { PLATFORM_GROUP_ID } from "./lingshu";
+import { weeklyExcelRange } from "./weekly-excel-plan";
+import { intakePoolOf, intakeSlots } from "./weekly-intake";
 
 export const rackOf = (r: Resource) =>
   (r.rack?.trim() || "未分柜").replace(/^(?:计算柜|机柜|柜)?\s*0*(\d+)柜?$/, (_, n: string) => n.padStart(2, "0"));
@@ -50,6 +55,21 @@ export function meetingSlots(week: string): WeeklySlot[] {
   return slots.sort((a, b) => a.startAt.localeCompare(b.startAt));
 }
 
+export function meetingPools(p: WeeklyPlan): MeetingPool[] {
+  const ids = new Set<MeetingPool>();
+  if (p.resourceIds?.length) ids.add("blue-a5");
+  for (const machine of p.v2?.meeting?.green ?? []) ids.add(machine.poolId);
+  return [...ids];
+}
+
+export function poolSlots(p: WeeklyPlan, poolId: MeetingPool = "blue-a5"): WeeklySlot[] {
+  if (poolId === "blue-a5") return p.v2!.slots;
+  return intakeSlots(p.weekStart, false).map(t => ({
+    id: poolId + "/" + t.id, label: t.label, startAt: t.startAt, endAt: t.endAt,
+    enabled: true, saturdayDay: false,
+  }));
+}
+
 export function meetingStage(section: WorkspaceSection, part: WeeklySectionName) {
   if (section.published) {
     return part === "multi" && section.demands.some((d) => !d.publishedAt) ? "partial" : "complete";
@@ -69,16 +89,23 @@ export function isCoordinatingWeek(p: WeeklyPlan, now: string) {
   if (!p.v2) return false;
   const { day, multi } = p.v2.sections;
   if (!p.v2.meeting) return day.status !== "published" || multi.status !== "published";
-  return meetingStage(day, "day") !== "complete" || meetingStage(multi, "multi") !== "complete";
+  return (!!p.resourceIds?.length && meetingStage(day, "day") !== "complete") || meetingStage(multi, "multi") !== "complete";
 }
 
-// Reuse only an empty, unconfigured week. Never infer emptiness from a
-// particular group's demand list when writing the plan.
+export function hasExcelEntries(w: WeeklyExcelPlan) {
+  return !!(w.hasEntries || w.demands.length || w.regular.length || w.draft || w.published);
+}
+
+export function canImportSchedule(p: WeeklyPlan, now: string) {
+  return p.v3?.workflow === "intake" && p.status === "draft" && !p.v3.published &&
+    !!p.endAt && p.endAt > now && hasExcelEntries(p.v3);
+}
+
+// A preselected machine list alone does not mean any team has filed a request.
 export function canStartMeeting(s: State, p: WeeklyPlan, now: string) {
   const w = p.v3;
-  return !!w && !w.workflow && !p.v2 && p.status === "collecting" && !p.publishedAt && isCoordinatingWeek(p, now) &&
-    meetingBounds(p.weekStart).endAt > now && !Object.keys(w.pools).length &&
-    !w.demands.length && !w.regular.length && !w.draft &&
+  return !!w && !p.v2 && (p.status === "collecting" || p.status === "draft") && !p.publishedAt &&
+    isCoordinatingWeek(p, now) && meetingBounds(p.weekStart).endAt > now && !hasExcelEntries(w) &&
     !p.allocations.length && !p.confirmations.length && !p.deferred.length &&
     !p.rows?.length && !p.resourceIds?.length &&
     !s.weeklyDemands.some((d) => d.planId === p.id) && !s.requests.some((q) => q.weeklyPlanId === p.id);
@@ -113,11 +140,32 @@ export function meetingPool(s: State, p: WeeklyPlan) {
 }
 export const isReserved = (p: WeeklyPlan, r: Resource) => !!p.v2?.meeting?.reservedRacks.includes(rackOf(r));
 
-/** The last effective routine owners survive an overnight task. Never inherit an ad hoc booking. */
-export function priorRoutine(s: State, week: string): WeeklyServerRow[] {
-  const prior = s.weeklyPlans
-    .filter((p) => p.weekStart < week && (p.v2 ? p.v2.sections.day.published : p.status === "published"))
+export function blueRoutinePlanIds(s: State) {
+  // A cancelled blue allocation is still a baseline. Do not revive an earlier owner.
+  // A meeting day snapshot is always blue, even when every group released its allocation.
+  // Older mixed-pool plans need a resource check, independent of current visibility.
+  const blue = new Set(s.resources.filter(r => r.zone === "blue" && r.family === "A5" && r.accessMode === "bare").map(r => r.id));
+  const dayPlans = new Set(s.requests.filter(q => q.weeklySection === "day"
+    && q.resourceIds.some(id => blue.has(id))).map(q => q.weeklyPlanId));
+  const published = s.weeklyPlans.filter(p => {
+    if (p.v2 ? !p.v2.sections.day.published : p.status !== "published") return false;
+    if (p.hasBlueRoutine !== undefined) return p.hasBlueRoutine;
+    if (p.v2?.meeting || dayPlans.has(p.id)) return true;
+    const rows = p.v2?.sections.day.published?.rows ?? p.rows;
+    return !p.v3 && rows?.some(row => blue.has(row.resourceId) && row.assignments.length);
+  });
+  return new Set(published.map(p => p.id));
+}
+
+function priorDayPlan(s: State, week: string) {
+  const baselines = blueRoutinePlanIds(s);
+  return s.weeklyPlans
+    .filter(p => p.weekStart < week && baselines.has(p.id))
     .sort((a, b) => b.weekStart.localeCompare(a.weekStart))[0];
+}
+
+/** The last effective routine owners survive an overnight task. Never inherit an ad hoc booking. */
+export function priorRoutine(s: State, week: string, prior = priorDayPlan(s, week)): WeeklyServerRow[] {
   if (!prior) return structuredClone(s.settings.weeklyDefaults ?? []);
   const owner = new Map(
     s.requests
@@ -149,10 +197,19 @@ export function priorRoutine(s: State, week: string): WeeklyServerRow[] {
   return [...rows.values()];
 }
 
-export function meetingMulti(s: State, p: WeeklyPlan, now: string) {
+export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: MeetingPool = "blue-a5") {
   const w = p.v2!,
     section = w.sections.multi;
-  const pool = meetingPool(s, p).filter((r) => !isReserved(p, r));
+  const demands = section.demands.filter(d => (d.poolId ?? "blue-a5") === poolId);
+  const demandIds = new Set(demands.map(d => d.id));
+  const times = poolSlots(p, poolId);
+  const green = poolId !== "blue-a5";
+  const cards = new Map(w.meeting?.green?.filter(m => m.poolId === poolId).map(m => [m.resourceId, m.cards]));
+  const units = (id: string) => green ? cards.get(id) ?? 0 : 1;
+  const capacityOf = (ids: Iterable<string>) => Array.from(ids).reduce((n, id) => n + units(id), 0);
+  const pool = green
+    ? s.resources.filter(r => cards.has(r.id) && intakePoolOf(r) === poolId && r.status === "available")
+    : meetingPool(s, p).filter((r) => !isReserved(p, r));
   const requests = new Map(s.requests.map((q) => [q.id, q]));
   const byMachine = new Map<string, Booking[]>();
   const live = new Map<string, Booking[]>();
@@ -166,8 +223,10 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string) {
       ["scheduled", "released"].includes(b.status)
     ) {
       const key = original.get(q.weeklyDemandId) ?? q.weeklyDemandId;
-      if (!live.has(key)) live.set(key, []);
-      live.get(key)!.push(b);
+      if (demandIds.has(key)) {
+        if (!live.has(key)) live.set(key, []);
+        live.get(key)!.push(b);
+      }
     }
     if (
       b.status !== "scheduled" ||
@@ -177,8 +236,10 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string) {
     if (!byMachine.has(b.resourceId)) byMachine.set(b.resourceId, []);
     byMachine.get(b.resourceId)!.push(b);
   }
-  const drafts = section.demands.filter((d) => !d.publishedAt).sort((a, b) => Number(!!b.high) - Number(!!a.high));
-  const slots = w.slots.map((slot) => {
+  // Manual hosts are reserved ahead of automatic tasks in the same priority tier.
+  const drafts = demands.filter((d) => !d.publishedAt).sort((a, b) =>
+    Number(!!b.high) - Number(!!a.high) || Number(!!b.manualResourceIds) - Number(!!a.manualResourceIds));
+  const slots = times.map((slot) => {
     const free = pool.filter(
       (r) =>
         !overlappingTimeBlocks(r, slot).length &&
@@ -186,16 +247,27 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string) {
         !w.suppressions.some((x) => !x.groupId && x.resourceId === r.id && overlaps(x, slot)),
     );
     const pending = drafts.filter((d) => d.slotIds.includes(slot.id));
-    const committed = new Set(
+    const committed = capacityOf(new Set(
       [...live.values()]
         .flat()
         .filter((b) => b.status === "scheduled" && overlaps(b, slot))
         .map((b) => b.resourceId),
-    ).size;
+    ));
     const requested = pending.reduce((n, d) => n + (d.negotiated ?? d.desired), committed);
-    return { slot, free: new Set(free.map((r) => r.id)), capacity: free.length + committed, requested, pending };
+    const freeIds = new Set(free.map(r => r.id));
+    return { slot, free: freeIds, eligible: new Set(freeIds), capacity: capacityOf(freeIds) + committed, requested, pending };
   });
   const assignments = new Map<string, string[]>();
+  const manualOptions = (taskId: string, slotIds: string[], high: boolean) => {
+    const selected = slots.filter(x => slotIds.includes(x.slot.id));
+    const group = demands.find(d => d.id === taskId)?.groupId;
+    const locked = new Set(drafts.flatMap(d => {
+      if (d.id === taskId || !d.slotIds.some(id => slotIds.includes(id))) return [];
+      return d.manualResourceIds ?? (!high && d.high ? assignments.get(d.id) ?? [] : []);
+    }));
+    return pool.filter(r => !locked.has(r.id) && selected.every(x => x.eligible.has(r.id) &&
+      !w.suppressions.some(y => y.resourceId === r.id && y.groupId === group && overlaps(y, x.slot))));
+  };
   for (const d of drafts) {
     const selected = slots.filter((x) => d.slotIds.includes(x.slot.id));
     const count = d.negotiated ?? d.desired;
@@ -207,7 +279,15 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string) {
           !w.suppressions.some((y) => y.resourceId === r.id && y.groupId === d.groupId && overlaps(y, x.slot)),
       ),
     );
-    if (available.length < count) continue;
+    if (capacityOf(available.map(r => r.id)) < count) continue;
+    if (green && d.manualResourceIds) {
+      const ids = d.manualResourceIds;
+      const total = capacityOf(ids);
+      if (total < count || ids.some(id => !available.some(r => r.id === id) || total - units(id) >= count)) continue;
+      assignments.set(d.id, ids);
+      for (const x of selected) for (const id of ids) x.free.delete(id);
+      continue;
+    }
     // Prefer a single cabinet, then pack across cabinets in node order.
     const racks = new Map<string, Resource[]>();
     for (const r of available) {
@@ -215,8 +295,9 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string) {
       if (!racks.has(key)) racks.set(key, []);
       racks.get(key)!.push(r);
     }
-    const batch = [...racks.values()].find((items) => items.length >= count) ?? available;
-    const ids = batch.slice(0, count).map((r) => r.id);
+    const rack = [...racks.values()].find(items => capacityOf(items.map(r => r.id)) >= count);
+    const batch = rack ?? available;
+    const ids = green ? selectCardHosts(batch, units, count, !!rack) : batch.slice(0, count).map((r) => r.id);
     assignments.set(d.id, ids);
     for (const x of selected) for (const id of ids) x.free.delete(id);
   }
@@ -225,43 +306,120 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string) {
     if (!totals.has(group)) totals.set(group, { requested: 0, allocated: 0, published: 0 });
     return totals.get(group)!;
   };
-  for (const d of section.demands) {
-    total(d.groupId).requested += duration(w.slots, d.requestedSlotIds ?? d.slotIds) * d.desired;
-    total(d.groupId).allocated += duration(w.slots, d.slotIds) * (assignments.get(d.id)?.length ?? 0);
+  for (const d of demands) {
+    total(d.groupId).requested += duration(times, d.requestedSlotIds ?? d.slotIds) * d.desired;
+    total(d.groupId).allocated += duration(times, d.slotIds) * capacityOf(assignments.get(d.id) ?? []);
   }
   for (const bookings of live.values())
     for (const b of bookings) {
-      total(b.groupId).allocated += hours(b);
-      total(b.groupId).published += hours(b);
+      total(b.groupId).allocated += hours(b) * units(b.resourceId);
+      total(b.groupId).published += hours(b) * units(b.resourceId);
     }
-  return { slots, assignments, live, totals, drafts };
+  return { slots, assignments, live, totals, drafts, capacityOf, demands, times, manualOptions };
 }
 
-export function routineIntervals(s: State, p: WeeklyPlan, r: Resource, now: string) {
+// Whole hosts stay exclusive across all selected slots. Prefer the smallest
+// sufficient host for the last part of a request.
+function selectCardHosts(batch: Resource[], units: (id: string) => number, count: number, singleRack: boolean) {
+  let remaining = count;
+  const available = batch.map(r => r.id).sort((a, b) => units(a) - units(b));
+  const ids: string[] = [];
+  while (remaining > 0 && available.length) {
+    const index = available.findIndex(id => units(id) >= remaining);
+    // If no single host suffices, take the largest available one first.
+    const [id] = available.splice(index === -1 ? available.length - 1 : index, 1);
+    ids.push(id);
+    remaining -= units(id);
+  }
+  if (!singleRack || remaining === 0) return ids;
+  // Avoid stranding cards on mixed racks, e.g. use 2+2+2 for 6 and keep 8-card hosts free.
+  const last = new Map<number, string>();
+  for (const { id } of batch) {
+    for (const sum of [0, ...last.keys()]) {
+      const next = sum + units(id);
+      if (next > count || last.has(next)) continue;
+      last.set(next, id);
+      if (next === count) {
+        const exact: string[] = [];
+        let n = count;
+        while (n > 0) {
+          const host = last.get(n)!;
+          exact.push(host);
+          n -= units(host);
+        }
+        return exact;
+      }
+    }
+  }
+  return ids;
+}
+
+// An outgoing Excel week may own the first two hours. Only its normal, published
+// routine bookings can fill that gap. Keep every other booking and block in force.
+function excelHandover(s: State, p: WeeklyPlan) {
+  const prev = s.weeklyPlans.find(q => q.weekStart === shiftDate(p.weekStart, -7) && q.v3?.published);
+  if (!prev) return;
+  const endAt = weeklyExcelRange(prev.weekStart).endAt;
+  if (endAt !== prev.endAt || p.v2!.startAt >= endAt) return;
+  const requests = new Set(s.requests.filter(q => q.weeklyPlanId === prev.id && q.weeklySection === "day"
+    && q.status === "approved" && !q.pendingExtension).map(q => q.id));
+  return { endAt, requests };
+}
+
+export function routineIntervals(s: State, p: WeeklyPlan, r: Resource, now: string, handover?: ReturnType<typeof excelHandover>) {
   const range = workspaceRange(p);
   if (now > range.startAt) range.startAt = now;
   if (range.startAt >= range.endAt) return [];
   const cuts = s.bookings.filter((b) => b.resourceId === r.id && b.status === "scheduled" && overlaps(b, range));
   return subtractRanges(range, [
-    ...cuts,
+    ...cuts.filter(b => !(handover && b.priority === "normal" && b.startAt <= p.v2!.startAt
+      && b.endAt === handover.endAt && handover.requests.has(b.requestId))),
     ...overlappingTimeBlocks(r, range),
     ...p.v2!.suppressions.filter((x) => x.resourceId === r.id),
   ]);
 }
 
-export function meetingRoutine(s: State, p: WeeklyPlan, now: string, quantities: Record<string, number> = {}) {
+// A deliberate share keeps the original group on this machine even when its other machines are rebalanced.
+export function editRoutineShares(
+  p: WeeklyPlan,
+  owners: Map<string, string[]>,
+  groupId: string,
+  sharedIds: string[],
+): RoutineShare[] {
+  const shares = (p.v2!.meeting!.dayShares ?? []).filter((x) => !x.groupIds.includes(groupId));
+  for (const resourceId of sharedIds) {
+    const peers = (owners.get(resourceId) ?? []).filter((id) => id !== groupId);
+    if (peers.length === 1) shares.push({ resourceId, groupIds: [groupId, peers[0]] });
+  }
+  return shares;
+}
+
+export function meetingRoutine(
+  s: State,
+  p: WeeklyPlan,
+  now: string,
+  quantities: Record<string, number> = {},
+  preview?: { groupId: string; ids?: string[]; shares?: RoutineShare[] },
+) {
   const w = p.v2!,
     section = w.sections.day;
-  const previous = priorRoutine(s, p.weekStart);
-  const owned = (group: string, id: string) =>
-    previous.some((row) => row.resourceId === id && row.assignments.some((a) => a.groupId === group));
+  const source = priorDayPlan(s, p.weekStart);
+  const sourceWeek = source?.weekStart;
+  const previous = new Map(priorRoutine(s, p.weekStart, source).map((row) =>
+    [row.resourceId, new Set(row.assignments.map((a) => a.groupId))]));
+  const owned = (group: string, id: string) => previous.get(id)?.has(group);
   const pool = meetingPool(s, p);
+  const handover = excelHandover(s, p);
   const protectedPool = pool.filter(
     (r) =>
       isReserved(p, r) &&
-      routineIntervals(s, p, r, now).some((t) => t.startAt === (now > w.startAt ? now : w.startAt) && t.endAt === p.endAt),
+      routineIntervals(s, p, r, now, handover).some((t) => t.startAt === (now > w.startAt ? now : w.startAt) && t.endAt === p.endAt),
   );
   const flex = pool.filter((r) => !isReserved(p, r) && routineIntervals(s, p, r, now).length);
+  // A lost machine still represents a seat to replace. Never convert last week's protected seats into demand.
+  const priorScope = source?.v2?.meeting ? source : p;
+  const scope = s.resources.filter((r) => priorScope.resourceIds?.includes(r.id) && !isReserved(priorScope, r));
+  const shares = section.published ? [] : preview?.shares ?? w.meeting!.dayShares ?? [];
   const actual = section.published
     ? s.requests
         .filter((r) => r.weeklyPlanId === p.id && r.weeklySection === "day" && r.status === "approved")
@@ -269,20 +427,22 @@ export function meetingRoutine(s: State, p: WeeklyPlan, now: string, quantities:
     : [];
   const groups = [...new Set([...w.participantGroupIds, ...actual])].map((groupId) => {
     const d = section.demands.find((item) => item.groupId === groupId);
-    const count = quantities[groupId] ?? d?.negotiated ?? d?.desired ?? 0;
-    const inherited = pool.filter((r) => !isReserved(p, r) && owned(groupId, r.id)).length;
-    return { groupId, d, count, inherited, reserved: [] as string[], assigned: [] as string[] };
+    const inherited = sourceWeek ? scope.filter((r) => owned(groupId, r.id)).length : 0;
+    const publishedCount = section.published?.rows.filter((row) =>
+      row.assignments.some((a) => a.groupId === groupId) &&
+      s.resources.some((r) => r.id === row.resourceId && !isReserved(p, r))).length;
+    const count = quantities[groupId] ?? d?.negotiated ?? d?.desired ?? publishedCount ?? inherited;
+    const manual = preview?.groupId === groupId
+      ? preview.ids
+      : !section.published && d
+        ? section.allocations.find((a) => a.locked && a.demandId === d.id)?.resourceIds
+        : undefined;
+    const paired = shares.filter((x) => x.groupIds.includes(groupId)).map((x) => x.resourceId);
+    return { groupId, d, count, inherited, manual, paired, invalidManual: false, reserved: [] as string[], assigned: [] as string[] };
   });
-  const used = new Set<string>();
-  // Reserve returning groups' machines before giving spare machines to growing groups.
   for (const g of groups) {
     const existing = protectedPool.filter((r) => owned(g.groupId, r.id)).map((r) => r.id);
     g.reserved.push(...existing);
-    for (const r of flex)
-      if (g.assigned.length < g.count && !used.has(r.id) && owned(g.groupId, r.id)) {
-        g.assigned.push(r.id);
-        used.add(r.id);
-      }
   }
   for (const g of groups) {
     if (!g.reserved.length && protectedPool.length) {
@@ -290,13 +450,60 @@ export function meetingRoutine(s: State, p: WeeklyPlan, now: string, quantities:
       const choice = [...protectedPool].sort((a, b) => load(a) - load(b))[0];
       g.reserved.push(choice.id);
     }
-    for (const r of flex)
-      if (g.assigned.length < g.count && !used.has(r.id)) {
-        g.assigned.push(r.id);
-        used.add(r.id);
-      }
   }
-  const shortage = groups.reduce((n, g) => n + g.count - g.assigned.length, 0);
+  const ids = flex.map((r) => r.id);
+  const owners = new Map<string, string[]>();
+  type Group = (typeof groups)[number];
+  function assign(g: Group, id: string) {
+    g.assigned.push(id);
+    owners.set(id, [...(owners.get(id) ?? []), g.groupId]);
+  }
+  function fill(g: Group, candidates: string[]) {
+    for (const id of candidates)
+      if (g.assigned.length < g.count && !owners.has(id)) assign(g, id);
+  }
+  // Retain returning pairs before individual seats so shrinking one group can free a whole machine.
+  function retain(returning: Group[]) {
+    for (const paired of [true, false]) {
+      for (const id of ids) {
+        if (owners.has(id)) continue;
+        const prior = returning.filter((g) => g.assigned.length < g.count && owned(g.groupId, id));
+        if ((prior.length > 1) === paired) for (const g of prior.slice(0, 2)) assign(g, id);
+      }
+    }
+  }
+  retain(groups);
+  for (const g of groups) fill(g, ids);
+  if (groups.some((g) => g.manual || g.paired.length)) {
+    const baseline = groups.map((g) => g.assigned);
+    owners.clear();
+    for (const g of groups) g.assigned = [];
+    for (const pair of shares) {
+      const peers = groups.filter((g) => pair.groupIds.includes(g.groupId));
+      if (peers.length !== 2 || !ids.includes(pair.resourceId) || owners.has(pair.resourceId) ||
+          peers.some((g) => g.assigned.length >= g.count || (g.manual && !g.manual.includes(pair.resourceId)))) {
+        for (const g of peers) g.invalidManual = true;
+        continue;
+      }
+      for (const g of peers) assign(g, pair.resourceId);
+    }
+    for (const g of groups) {
+      if (!g.manual) continue;
+      for (const id of ids) if (g.manual.includes(id) && !owners.has(id)) assign(g, id);
+      if (g.assigned.length !== g.manual.length || g.manual.length !== g.count) g.invalidManual = true;
+    }
+    // Prior owners first, then keep unaffected automatic placements before filling remaining holes.
+    const automatic = groups.filter((g) => !g.manual);
+    retain(automatic);
+    groups.forEach((g, i) => { if (!g.manual) fill(g, baseline[i]); });
+    for (const g of automatic) fill(g, ids);
+  }
+  for (const g of groups) g.assigned.sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
+  const invalidManual = groups.some((g) => g.invalidManual);
+  const sharedCount = [...owners.values()].filter((x) => x.length > 1).length;
+  const required = groups.reduce((n, g) => n + g.count, 0) - sharedCount;
+  const shortage = Math.max(0, required - flex.length);
   const noGuarantee = !!w.meeting!.reservedRacks.length && !protectedPool.length;
-  return { groups, flex, protectedPool, shortage, noGuarantee };
+  const releaseAll = !w.meeting!.reservedRacks.length && groups.length > 0 && groups.every(g => g.d && g.count === 0);
+  return { groups, flex, protectedPool, owners, sourceWeek, required, sharedCount, shortage, noGuarantee, invalidManual, releaseAll };
 }
