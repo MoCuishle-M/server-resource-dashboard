@@ -421,12 +421,13 @@ const ownersAt = (s: State, id: string, at: string) =>
   activeBookings(s, at).filter(b => b.resourceId === id).map(b => b.groupId).sort();
 
 for (const dayFirst of [true, false]) {
-  test("restored lunch stays cancellable with the original shared routine, dayFirst=" + dayFirst, () => {
+  for (const release of ["cancel", "move"]) test(`restored lunch stays cancellable with the original shared routine, ${release}, dayFirst=${dayFirst}`, () => {
     const { s, id, task } = sharedLunch(true);
     const live = dayFirst ? publish(day(s), [task.id]) : day(publish(s, [task.id]));
     const b = preview(live).live.get(task.id)!.find(b => b.resourceId === id)!;
     const original = live.requests.find(q => q.weeklySection === "day" && q.groupId === "g1" && q.resourceIds.includes(id))!;
-    const restored = mutate(live, demoAdmin, { type: "request.cancel", id: b.requestId }, now);
+    const restored = release === "move" ? move(live, b.id, "server-02-2")
+      : mutate(live, demoAdmin, { type: "request.cancel", id: b.requestId }, now);
     const at = (minutes: number) => new Date(Date.parse(b.startAt) + minutes * 60000).toISOString();
     assert.equal(restored.requests.length, live.requests.length);
     assert.equal(activeBookings(restored, at(30)).find(x => x.resourceId === id && x.groupId === "g1")?.requestId, original.id);
@@ -437,6 +438,13 @@ for (const dayFirst of [true, false]) {
     const all = mutate(restored, demoContact, { type: "request.cancel", id: original.id }, now);
     assert.deepEqual(ownersAt(all, id, b.startAt), ["g2"]);
     assert.deepEqual(ownersAt(all, id, b.endAt), ["g2"]);
+    if (release === "move") {
+      assert.deepEqual(ownersAt(all, "server-02-2", b.startAt), ["g3"]);
+      const back = move(partial, b.id, id);
+      const again = move(back, b.id, "server-02-2");
+      assert.deepEqual(ownersAt(again, id, at(60)), ["g2"]);
+      assert.equal(again.requests.length, live.requests.length);
+    }
   });
 
   test("online multi cancellation restores both owners and leaves other hosts alone, dayFirst=" + dayFirst, () => {
@@ -1083,7 +1091,9 @@ test("five racks: 01 independent, 32 routine servers, only 24 can be overlaid, d
   const guaranteed = (s: State) => s.bookings.filter((b) => b.resourceId.startsWith("server-12"));
   assert.deepEqual(guaranteed(out), guaranteed(base));
 });
-test("reassigning restored routine use applies only to that request's interval", () => {
+for (const legacyFragment of [false, true]) test(
+  legacyFragment ? "reassigning a legacy standalone restoration affects only its interval"
+    : "reassigning the original routine applies to both restored slots after moves", () => {
   let s = act(day(meetingDemo(now)), "save", { items: [
     { title: "第一项", groupId: "g2", desired: 1, slotIds: ["1-午间"], operator: { name: "演示甲" } },
     { title: "第二项", groupId: "g3", desired: 1, slotIds: ["2-午间"], operator: { name: "演示乙" } },
@@ -1103,17 +1113,26 @@ test("reassigning restored routine use applies only to that request's interval",
   s = move(s, a.id, target);
   const fragment = restoreFor(s, a)!;
   assert.equal(fragment.groupId, owner);
+  const original = s.requests.find(r => r.id === fragment.requestId)!;
+  assert.equal(original.startAt, ws(s).startAt);
+  assert.equal(original.endAt, current(s).endAt);
+  if (legacyFragment) {
+    // Older releases stored this single restored slot under a separate request.
+    fragment.requestId = "legacy-lunch";
+    s.requests.push({ ...original, id: fragment.requestId, startAt: a.startAt, endAt: a.endAt });
+  }
   s = reassign(s, fragment.requestId, newGroup);
   assert.equal(restoreFor(s, a)?.groupId, newGroup);
   s = move(s, b.id, target);
-  assert.equal(restoreFor(s, b)?.groupId, owner);
+  assert.equal(restoreFor(s, b)?.requestId, original.id);
+  assert.equal(restoreFor(s, b)?.groupId, legacyFragment ? owner : newGroup);
 
   // Cover and uncover the edited interval again. Its own reassignment still applies.
   s = move(s, a.id, source);
   s = move(s, a.id, target);
   assert.equal(restoreFor(s, a)?.groupId, newGroup);
   assert.equal(restoreFor(s, a)?.purpose, "调整后");
-  assert.equal(restoreFor(s, b)?.groupId, owner);
+  assert.equal(restoreFor(s, b)?.groupId, legacyFragment ? owner : newGroup);
 });
 
 test("a canceled allocation reused by a later batch does not block moving another machine", () => {

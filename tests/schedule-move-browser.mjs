@@ -64,6 +64,8 @@ try {
     await page.goto(base);
     await page.getByRole("button", { name: "使用排期", exact: true }).click();
     await page.getByLabel("排期日期").fill("2026-12-14");
+    // The three-cabinet fixture exceeds the default 20-row page.
+    await page.getByLabel("资源时间线每页条数").selectOption("0");
   }
   await openSchedule();
   const row = ip => page.locator(".schedule-table tbody tr").filter({ has: page.getByRole("button", { name: `查看服务器 ${ip} 详情`, exact: true }) });
@@ -81,6 +83,8 @@ try {
   await first.click();
   await page.getByRole("button", { name: "选中本柜同任务", exact: true }).click();
   await expect(page.locator(".schedule-move-selected")).toHaveCount(8);
+  // Keep both ends visible before mouse-down, just as for the return drag below.
+  await first.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));
   await first.dragTo(row("192.0.2.9").locator(".timeline-cell"));
   await expect(row("192.0.2.9").locator(".timeline-booking")).toHaveCount(2);
   await expect(row("192.0.2.10").locator(".schedule-move-draft")).toHaveCount(1);

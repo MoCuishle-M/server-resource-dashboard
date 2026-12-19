@@ -172,13 +172,13 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
     if (restore.startAt >= restore.endAt) continue;
     for (const row of workspace.sections.day.published?.rows ?? []) {
       if (!before.has(row.resourceId) || after.has(row.resourceId)) continue;
-      for (const { groupId, purpose, demandId, startAt, endAt } of routineRanges(workspace, row, restore)) {
+      for (const { groupId, purpose, demandId, startAt, endAt, original } of routineRanges(plan, row, restore, requests.values())) {
         const range = { startAt, endAt };
-        const requestId = crypto.randomUUID();
+        const requestId = original?.id ?? crypto.randomUUID();
         const booking: Booking = { ...range, id: crypto.randomUUID(), requestId, resourceId: row.resourceId, groupId,
           ...(workspace.meeting && row.assignments.length > 1 ? { sharedRoutine: true } : {}),
-          purpose: purpose || "常态分配", priority: "normal", status: "scheduled", parentId: "", createdAt: now, updatedAt: now };
-        requests.set(requestId, { ...range, id: requestId, weeklyPlanId: plan.id, weeklyDemandId: demandId, weeklySection: "day",
+          purpose: purpose || "常态分配", priority: original?.priority ?? "normal", status: "scheduled", parentId: "", createdAt: now, updatedAt: now };
+        if (!original) requests.set(requestId, { ...range, id: requestId, weeklyPlanId: plan.id, weeklyDemandId: demandId, weeklySection: "day",
           resourceIds: [row.resourceId], groupId, purpose: booking.purpose, priority: "normal", status: "approved",
           applicantId: actor.userId, applicantName: actor.displayName, createdAt: now, reviewedAt: now, reviewer: actor.displayName,
           reviewNote: "批量换机后恢复周计划常态分配" });

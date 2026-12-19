@@ -1,4 +1,4 @@
-import type { Resource, State, WeeklyPlan, WeeklyServerAssignment, WeeklyServerRow, WeeklyWorkspace, WeeklySectionName, WeeklySlot, WorkspaceAllocation, WorkspaceDemand, WorkspaceSection, WorkspaceSnapshot } from "./types";
+import type { Resource, State, UsageRequest, WeeklyPlan, WeeklyServerAssignment, WeeklyServerRow, WeeklySectionName, WeeklySlot, WorkspaceAllocation, WorkspaceDemand, WorkspaceSection, WorkspaceSnapshot } from "./types";
 import { shiftDate, weeklyPlanRange, type TimelineRange } from "./schedule";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
 
@@ -170,7 +170,8 @@ export function subtractRanges(range: { startAt: string; endAt: string }, cuts: 
   return pieces;
 }
 // Moves and cancellations must restore the same owners after timeline edits.
-export function routineRanges(workspace: WeeklyWorkspace, row: WeeklyServerRow, range: TimelineRange) {
+export function routineRanges(plan: WeeklyPlan, row: WeeklyServerRow, range: TimelineRange, requests: Iterable<UsageRequest>) {
+  const workspace = plan.v2!;
   const reassignments = (workspace.routineReassignments ?? [])
     .filter(change => change.resourceId === row.resourceId && overlaps(change, range));
   const suppressions = workspace.suppressions.filter(change => change.resourceId === row.resourceId);
@@ -193,7 +194,18 @@ export function routineRanges(workspace: WeeklyWorkspace, row: WeeklyServerRow, 
         ranges.push({ ...piece, ...interval });
     }
   }
-  return ranges;
+  // An overlay interrupts the booking, not the underlying application. Resolve
+  // the owner after reassignments and suppressions, separately for each group.
+  const originals: UsageRequest[] = [];
+  for (const r of requests) {
+    if (r.weeklyPlanId === plan.id && r.weeklySection === "day" && r.status === "approved" &&
+        r.resourceIds.includes(row.resourceId) && overlaps(r, range)) originals.push(r);
+  }
+  return ranges.map(piece => ({
+    ...piece,
+    original: originals.find(r => r.weeklyDemandId === piece.demandId && r.groupId === piece.groupId &&
+      r.startAt <= piece.startAt && r.endAt >= piece.endAt),
+  }));
 }
 
 export function rebuildWorkspaceBookings(s: State, p: WeeklyPlan, now: string, actor: { userId: string; displayName: string }) {

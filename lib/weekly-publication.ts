@@ -145,12 +145,7 @@ export function restoreRoutineAfterCancellation(
     ...overlappingTimeBlocks(resource, range),
   ]);
   for (const window of free) {
-    for (const { groupId, purpose, demandId, startAt, endAt } of routineRanges(w, row, window)) {
-      // The multi booking interrupted this application. Keep its cancellation and
-      // reassignment boundary, including when the multi slot was published first.
-      const original = s.requests.find(r => r.weeklyPlanId === p.id && r.weeklySection === "day" &&
-        r.weeklyDemandId === demandId && r.groupId === groupId && r.resourceIds.includes(resourceId) &&
-        r.status === "approved" && r.startAt <= startAt && r.endAt >= endAt);
+    for (const { groupId, purpose, demandId, startAt, endAt, original } of routineRanges(p, row, window, s.requests)) {
       add(s, p, actor, now, { groupId, purpose: purpose || "常态分配", weeklyDemandId: demandId,
         priority: "normal", weeklySection: "day" }, resourceId, [{ startAt, endAt }], row.assignments.length > 1, original);
     }
