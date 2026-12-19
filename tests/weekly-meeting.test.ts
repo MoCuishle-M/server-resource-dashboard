@@ -403,6 +403,133 @@ for (const mode of ["shared", "exclusive"] as const) {
   });
 }
 
+function sharedLunch(high: boolean) {
+  const id = "server-02-0";
+  let s = act(meetingDemo(now), "negotiate", { section: "day" });
+  s = act(s, "save", { ...selection(s, [id, ...routine(s).groups[1].assigned.slice(1)], 1), sharedResourceIds: [id] });
+  s = act(s, "save", { items: [
+    { groupId: "g3", title: "午间多机", desired: 2, slotIds: ["1-午间"], operator: { name: "测试" } },
+  ] });
+  const task = multi(s).demands.at(-1)!;
+  if (high) s = act(s, "adjust", { items: [{ id: task.id, high }] });
+  return { s, id, task };
+}
+
+const ownersAt = (s: State, id: string, at: string) =>
+  activeBookings(s, at).filter(b => b.resourceId === id).map(b => b.groupId).sort();
+
+for (const dayFirst of [true, false]) {
+  test("online multi cancellation restores both owners and leaves other hosts alone, dayFirst=" + dayFirst, () => {
+    const { s, id, task } = sharedLunch(true);
+    const live = dayFirst ? publish(day(s), [task.id]) : day(publish(s, [task.id]));
+    const b = preview(live).live.get(task.id)!.find(b => b.resourceId === id)!;
+    assert.deepEqual(ownersAt(live, id, b.startAt), ["g3"]);
+    const out = mutate(live, demoAdmin, { type: "request.cancel", id: b.requestId }, now);
+    assert.deepEqual(ownersAt(out, id, b.startAt), ["g1", "g2"]);
+    assert.deepEqual(ownersAt(out, id, b.endAt), ["g1", "g2"]);
+    assert.deepEqual(ownersAt(out, "server-02-1", b.startAt), ["g3"]);
+    assert.ok(activeBookings(out, b.startAt).filter(x => x.resourceId === id).every(x => x.sharedRoutine));
+    assert.equal(preview(out).live.get(task.id)?.length, 1);
+  });
+}
+
+test("partial cancellation and early release restore only the released interval for current owners", () => {
+  const { s, id, task } = sharedLunch(false);
+  let live = publish(day(s), [task.id]);
+  const b = preview(live).live.get(task.id)!.find(b => b.resourceId === id)!;
+  const routineId = (group: string) => live.requests.find(q =>
+    q.weeklySection === "day" && q.resourceIds.includes(id) && q.groupId === group)!.id;
+  live = reassign(live, routineId("g1"), "g4");
+  live = mutate(live, demoAdmin, { type: "request.cancel", id: routineId("g2") }, now);
+  const at = (minute: number) => new Date(Date.parse(b.startAt) + 60000 * minute).toISOString();
+  const cut = mutate(live, demoAdmin, { type: "request.cancelPartial", id: b.requestId,
+    resourceIds: [id], startAt: at(20), endAt: at(40), note: "部分取消" }, now);
+  assert.deepEqual(ownersAt(cut, id, at(19)), ["g3"]);
+  assert.deepEqual(ownersAt(cut, id, at(20)), ["g4"]);
+  assert.deepEqual(ownersAt(cut, id, at(40)), ["g3"]);
+  const out = mutate(cut, demoAdmin, { type: "request.cancel", id: b.requestId }, at(60));
+  assert.deepEqual(ownersAt(out, id, at(60)), ["g4"]);
+  assert.ok(out.bookings.some(x => x.requestId === b.requestId && x.status === "released" && x.endAt === at(60)));
+  assert.ok(!out.bookings.some(x => x.resourceId === id && x.status === "scheduled" && x.startAt < at(60) && x.endAt > at(40)));
+});
+
+test("restored single-owner time can be republished and cancelled again without duplicate bookings", () => {
+  const id = "server-02-0";
+  const s = act(day(meetingDemo(now)), "save", { items: [
+    { title: "测试", groupId: "g3", desired: 1, slotIds: ["1-午间"], operator: { name: "测试" } },
+  ] });
+  const task = multi(s).demands.at(-1)!;
+  const live = publish(s, [task.id]);
+  const b = preview(live).live.get(task.id)![0];
+  assert.equal(b.resourceId, id);
+  const cancelled = mutate(live, demoAdmin, { type: "request.cancel", id: b.requestId }, now);
+  assert.deepEqual(ownersAt(cancelled, id, b.startAt), ["g1"]);
+  const next = act(cancelled, "save", { items: [
+    { title: "替补", groupId: "g2", desired: 1, slotIds: task.slotIds, operator: { name: "测试" } },
+  ] });
+  const replacement = multi(next).demands.at(-1)!;
+  const again = publish(next, [replacement.id]);
+  assert.deepEqual(ownersAt(again, id, b.startAt), ["g2"]);
+  const requestId = preview(again).live.get(replacement.id)![0].requestId;
+  const out = mutate(again, demoAdmin, { type: "request.cancel", id: requestId }, now);
+  assert.deepEqual(ownersAt(out, id, b.startAt), ["g1"]);
+});
+
+test("cancelled multi does not suppress a later routine publication for the same group", () => {
+  const s = act(meetingDemo(now), "save", { items: [
+    { title: "本组午间多机", groupId: "g1", desired: 1, slotIds: ["1-午间"], operator: { name: "测试" } },
+  ] });
+  const task = multi(s).demands.at(-1)!;
+  const published = publish(s, [task.id]);
+  const b = preview(published).live.get(task.id)!.find(x => routine(s).owners.get(x.resourceId)?.includes(task.groupId))!;
+  const out = day(mutate(published, demoAdmin, { type: "request.cancel", id: b.requestId }, now));
+  assert.deepEqual(ownersAt(out, b.resourceId, b.startAt), [task.groupId]);
+});
+
+function smallWeek(s: State, weekStart: string, resourceId: string) {
+  return mutate(s, demoAdmin, { type: "weekly.meeting.create", weekStart, resourceIds: [resourceId], groups: ["g1", "g2"], reservedRacks: [] }, now);
+}
+
+function publishSmallWeek(s: State, counts: number[]) {
+  const opts = { planId: s.weeklyPlans.at(-1)!.id, section: "day" };
+  const filled = act(s, "save", { ...opts, items: counts.map((desired, i) => ({
+    groupId: "g" + (i + 1), desired, title: "常态",
+  })) });
+  const ready = act(filled, "negotiate", opts);
+  return act(ready, "publish", { ...opts, reviewedRevision: ready.revision });
+}
+
+test("all groups explicitly releasing a week publishes an empty baseline without reviving previous owners", () => {
+  const base = day(meetingDemo(now));
+  const week = smallWeek(base, "2026-12-21", "server-02-0");
+  const released = publishSmallWeek(week, [0, 0]);
+  const p = released.weeklyPlans.at(-1)!;
+  assert.deepEqual(p.v2!.sections.day.published?.rows, []);
+  assert.equal(meetingStage(p.v2!.sections.day, "day"), "complete");
+  assert.deepEqual(released.bookings, base.bookings);
+  const next = smallWeek(released, "2026-12-28", "server-02-0");
+  const inherited = meetingRoutine(next, next.weeklyPlans.at(-1)!, now);
+  assert.equal(inherited.sourceWeek, "2026-12-21");
+  assert.equal(inherited.required, 0);
+  assert.equal(inherited.releaseAll, false);
+  assert.throws(() => publishSmallWeek(next, [0]), /尚无常态分配/);
+});
+
+test("hiding the last blue host cannot revive an older week, including in the contact view", () => {
+  const base = meetingDemo(now);
+  base.weeklyPlans = [];
+  const first = publishSmallWeek(smallWeek(base, "2026-12-14", "server-02-0"), [1, 0]);
+  const second = publishSmallWeek(smallWeek(first, "2026-12-21", "server-02-1"), [0, 1]);
+  const hidden = mutate(second, demoAdmin, { type: "resource.bulkUpdate", ids: ["server-02-1"], changes: { hidden: true } }, now);
+  const next = smallWeek(hidden, "2026-12-28", "server-02-0");
+  for (const state of [next, serializePublic(next, demoContact, now, true)]) {
+    const inherited = meetingRoutine(state, state.weeklyPlans.at(-1)!, now);
+    assert.equal(inherited.sourceWeek, "2026-12-21");
+    assert.equal(inherited.groups[0].count, 0);
+  }
+  assert.deepEqual(meetingRoutine(next, next.weeklyPlans.at(-1)!, now).owners.get("server-02-0"), ["g2"]);
+});
+
 function publishExcelRack(s: State, weekStart: string, poolId: "blue-a5" | "green-a3-bare") {
   const rack = s.resources.filter(r => r.id.startsWith(poolId === "blue-a5" ? "server-12-" : "server-01-"));
   if (poolId === "green-a3-bare") for (const r of rack) Object.assign(r, { zone: "green", family: "A3" });

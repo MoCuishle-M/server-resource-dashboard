@@ -1,6 +1,7 @@
 import type { Actor, State, UsageRequest, WeeklyPlan, WeeklyServerRow, WorkspaceDemand } from "./types";
 import type { TimelineRange } from "./schedule";
-import { overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { overlaps, routineRanges, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { overlappingTimeBlocks } from "./resource-time-blocks";
 import { isReserved, meetingMulti, meetingPools, meetingRoutine, routineIntervals } from "./weekly-meeting";
 
 type Fail = (msg: string, status?: number) => never;
@@ -54,7 +55,7 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
   const w = p.v2!,
     day = w.sections.day;
   if (day.published) fail("常态分配已生效，请到使用排期调整", 409);
-  const { groups, shortage, noGuarantee, invalidManual } = meetingRoutine(s, p, now);
+  const { groups, shortage, noGuarantee, invalidManual, releaseAll } = meetingRoutine(s, p, now);
   if (invalidManual) fail("手选机器已不可用，请重新选机或恢复自动分配", 409);
   if (noGuarantee) fail("常占柜本周没有可全时使用的机器", 409);
   if (shortage) fail("协商数超出可分配台数，请先调整", 409);
@@ -73,7 +74,7 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
       row.assignments.push({ groupId, purpose: d?.title || "常态分配", demandId: d?.id });
     }
   }
-  if (!rows.length) fail("尚无常态分配");
+  if (!rows.length && !releaseAll) fail("尚无常态分配");
   for (const row of rows) {
     const r = s.resources.find((x) => x.id === row.resourceId)!;
     const pieces = routineIntervals(s, p, r, now);
@@ -115,6 +116,34 @@ function pauseRoutine(s: State, p: WeeklyPlan, id: string, slot: TimelineRange, 
     for (const t of tails) s.bookings.push({ ...b, ...t, id: crypto.randomUUID(), parentId: b.id, createdAt: now });
     if (!s.bookings.some((x) => x.requestId === b.requestId && x.status === "scheduled" && x.endAt > now))
       q.status = "cancelled";
+  }
+}
+
+// Only undo the part of a published multi slot that was actually released.
+export function restoreRoutineAfterCancellation(
+  s: State, p: WeeklyPlan, q: UsageRequest, resourceId: string, released: TimelineRange, actor: Actor, now: string,
+) {
+  const w = p.v2!;
+  const row = w.sections.day.published?.rows.find(r => r.resourceId === resourceId);
+  const resource = s.resources.find(r => r.id === resourceId);
+  if (!row || !resource || resource.deleted || p.clearedResourceIds?.includes(resourceId)) return;
+  const snapshot = w.sections.multi.published;
+  const slot = snapshot?.slots.find(t => t.startAt === q.startAt && snapshot.allocations.some(a =>
+    a.demandId === q.weeklyDemandId && a.slotId === t.id && a.resourceIds.includes(resourceId)));
+  if (!slot) return;
+  const startAt = released.startAt < now ? now : released.startAt;
+  const endAt = released.endAt > slot.endAt ? slot.endAt : released.endAt;
+  if (startAt >= endAt) return;
+  const range = { startAt, endAt };
+  const free = subtractRanges(range, [
+    ...s.bookings.filter(b => b.resourceId === resourceId && b.status === "scheduled" && overlaps(b, range)),
+    ...overlappingTimeBlocks(resource, range),
+  ]);
+  for (const window of free) {
+    for (const { groupId, purpose, demandId, startAt, endAt } of routineRanges(w, row, window)) {
+      add(s, p, actor, now, { groupId, purpose: purpose || "常态分配", weeklyDemandId: demandId,
+        priority: "normal", weeklySection: "day" }, resourceId, [{ startAt, endAt }], row.assignments.length > 1);
+    }
   }
 }
 

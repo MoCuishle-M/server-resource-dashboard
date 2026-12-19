@@ -368,7 +368,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const issues = result.slots.filter((x) => x.requested > x.capacity);
   const allowed = multi
     ? ready.length > 0
-    : !day.noGuarantee && !day.shortage && !day.invalidManual && day.groups.some((g) => g.reserved.length || g.assigned.length);
+    : !day.noGuarantee && !day.shortage && !day.invalidManual && (day.releaseAll || day.groups.some((g) => g.reserved.length || g.assigned.length));
   useEffect(() => {
     onDirty(canEdit && (!!edit || dirty));
     return () => onDirty(false);
@@ -1230,6 +1230,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
               <strong>
                 {chinaStamp(w.startAt)} 至 {chinaStamp(p.endAt!)}
               </strong>
+              {day.releaseAll && <strong>本周各组均为 0 台，发布后下周默认不再沿用原分配。</strong>}
               {day.groups.map((g) => (
                 <div key={g.groupId} className="wm-review">
                   <strong>{names(g.groupId)}</strong>

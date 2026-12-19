@@ -142,12 +142,14 @@ export const isReserved = (p: WeeklyPlan, r: Resource) => !!p.v2?.meeting?.reser
 
 function priorDayPlan(s: State, week: string) {
   // A cancelled blue allocation is still a baseline. Do not revive an earlier owner.
-  const blue = new Set(s.resources.filter(blueA5).map(r => r.id));
+  // A meeting day snapshot is always blue, even when every group released its allocation.
+  // Older mixed-pool plans need a resource check, independent of current visibility.
+  const blue = new Set(s.resources.filter(r => r.zone === "blue" && r.family === "A5" && r.accessMode === "bare").map(r => r.id));
   const dayPlans = new Set(s.requests.filter(q => q.weeklySection === "day"
     && q.resourceIds.some(id => blue.has(id))).map(q => q.weeklyPlanId));
   return s.weeklyPlans
     .filter(p => p.weekStart < week && (p.v2 ? p.v2.sections.day.published : p.status === "published")
-      && (dayPlans.has(p.id) || (!p.v3 && (p.v2?.sections.day.published?.rows ?? p.rows)?.some(row =>
+      && (p.v2?.meeting || dayPlans.has(p.id) || (!p.v3 && (p.v2?.sections.day.published?.rows ?? p.rows)?.some(row =>
         blue.has(row.resourceId) && row.assignments.length))))
     .sort((a, b) => b.weekStart.localeCompare(a.weekStart))[0];
 }
@@ -450,5 +452,6 @@ export function meetingRoutine(
   const required = groups.reduce((n, g) => n + g.count, 0) - sharedCount;
   const shortage = Math.max(0, required - flex.length);
   const noGuarantee = !!w.meeting!.reservedRacks.length && !protectedPool.length;
-  return { groups, flex, protectedPool, owners, sourceWeek, required, sharedCount, shortage, noGuarantee, invalidManual };
+  const releaseAll = !w.meeting!.reservedRacks.length && groups.length > 0 && groups.every(g => g.d && g.count === 0);
+  return { groups, flex, protectedPool, owners, sourceWeek, required, sharedCount, shortage, noGuarantee, invalidManual, releaseAll };
 }

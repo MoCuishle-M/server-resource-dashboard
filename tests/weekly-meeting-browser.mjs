@@ -469,6 +469,24 @@ try {
     await expect(picker.locator("option")).toHaveText(["2026-12-14 周"]);
   };
   const oldState = structuredClone(state);
+  state = meetingDemo(now);
+  await openWeekly();
+  await btn("分配范围").click();
+  await modal.getByLabel("柜 12 用途").selectOption("off");
+  await btn("保存范围").click();
+  await btn("开始协商").click();
+  const counts = dayRows.getByRole("spinbutton");
+  await expect(counts).toHaveCount(10);
+  for (const input of await counts.all()) await input.fill("0");
+  await btn("保存协商台数").click();
+  await btn("核对发布").click();
+  await expect(modal).toContainText("各组均为 0 台");
+  await btn("确认发布").click();
+  await expect(current).toHaveText("完成");
+  expect(state.weeklyPlans[0].v2.sections.day.published.rows).toEqual([]);
+  expect(state.bookings).toHaveLength(0);
+  console.log("PASS: confirmed zero-machine week without a reserved rack");
+  state = structuredClone(oldState);
   state.resources.push({ ...state.resources[0], id: "gb1", name: "A3裸机样例", type: "8卡",
     rack: "A3样例", ip: "192.0.2.90", zone: "green", family: "A3", accessMode: "bare" });
   await openWeekly();

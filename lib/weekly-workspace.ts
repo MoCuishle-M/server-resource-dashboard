@@ -1,5 +1,5 @@
-import type { Resource, State, WeeklyPlan, WeeklySectionName, WeeklySlot, WorkspaceAllocation, WorkspaceDemand, WorkspaceSection, WorkspaceSnapshot } from "./types";
-import { shiftDate, weeklyPlanRange } from "./schedule";
+import type { Resource, State, WeeklyPlan, WeeklyServerAssignment, WeeklyServerRow, WeeklyWorkspace, WeeklySectionName, WeeklySlot, WorkspaceAllocation, WorkspaceDemand, WorkspaceSection, WorkspaceSnapshot } from "./types";
+import { shiftDate, weeklyPlanRange, type TimelineRange } from "./schedule";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
 
 export const workspaceRange = (p: WeeklyPlan) => ({ startAt: p.v2!.startAt, endAt: weeklyPlanRange(p).endAt });
@@ -169,6 +169,33 @@ export function subtractRanges(range: { startAt: string; endAt: string }, cuts: 
   for (const cut of cuts) pieces = pieces.flatMap(x => !overlaps(x, cut) ? [x] : [x.startAt < cut.startAt ? { startAt: x.startAt, endAt: cut.startAt } : null, cut.endAt < x.endAt ? { startAt: cut.endAt, endAt: x.endAt } : null].filter((x): x is typeof range => !!x));
   return pieces;
 }
+// Moves and cancellations must restore the same owners after timeline edits.
+export function routineRanges(workspace: WeeklyWorkspace, row: WeeklyServerRow, range: TimelineRange) {
+  const reassignments = (workspace.routineReassignments ?? [])
+    .filter(change => change.resourceId === row.resourceId && overlaps(change, range));
+  const suppressions = workspace.suppressions.filter(change => change.resourceId === row.resourceId);
+  const ranges: (WeeklyServerAssignment & TimelineRange)[] = [];
+  for (const assignment of row.assignments) {
+    let pieces = [{ ...assignment, ...range }];
+    for (const change of reassignments) {
+      pieces = pieces.flatMap(piece => {
+        if (piece.groupId !== change.fromGroupId || !overlaps(piece, change)) return [piece];
+        const reassigned = { ...piece, groupId: change.groupId, purpose: change.purpose,
+          startAt: piece.startAt > change.startAt ? piece.startAt : change.startAt,
+          endAt: piece.endAt < change.endAt ? piece.endAt : change.endAt };
+        return [...subtractRanges(piece, [change]).map(remaining => ({ ...piece, ...remaining })), reassigned];
+      });
+    }
+    for (const piece of pieces) {
+      const excluded = suppressions.filter(change => !change.groupId || change.groupId === piece.groupId);
+      const covered = ranges.filter(existing => existing.groupId === piece.groupId);
+      for (const interval of subtractRanges({ startAt: piece.startAt, endAt: piece.endAt }, [...excluded, ...covered]))
+        ranges.push({ ...piece, ...interval });
+    }
+  }
+  return ranges;
+}
+
 export function rebuildWorkspaceBookings(s: State, p: WeeklyPlan, now: string, actor: { userId: string; displayName: string }) {
   for (const b of s.bookings) if (b.endAt > now && ["scheduled", "preempted"].includes(b.status) && s.requests.find(q => q.id === b.requestId)?.weeklyPlanId === p.id) {
     if (b.startAt < now) { b.endAt = now; b.status = "released"; } else b.status = "cancelled"; b.updatedAt = now;

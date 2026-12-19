@@ -1,7 +1,6 @@
-import type { Actor, Booking, Resource, State, UsageRequest, WeeklyPlan, WeeklyServerAssignment, WeeklyServerRow, WeeklySlot, WeeklyWorkspace, WorkspaceAllocation } from "./types";
-import type { TimelineRange } from "./schedule";
+import type { Actor, Booking, Resource, State, UsageRequest, WeeklyPlan, WeeklySlot, WorkspaceAllocation } from "./types";
 import { overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
-import { blueA5, meetsRackRequirement, overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { blueA5, meetsRackRequirement, overlaps, routineRanges, subtractRanges, workspaceRange } from "./weekly-workspace";
 import { intakePoolOf } from "./weekly-intake";
 import { weeklyMultiOverrides } from "./priority";
 import { isReserved } from "./weekly-meeting";
@@ -25,32 +24,6 @@ export function movableBooking(booking: Booking, request: UsageRequest | undefin
 type WeeklyMove = { plan: WeeklyPlan; slot: WeeklySlot; allocation: WorkspaceAllocation; from: string; to: string };
 type MoveCheck = { message: string; status: number };
 const rejected = (message: string, status = 409): never => { throw Object.assign(new Error(message), { status }); };
-
-function routineRanges(workspace: WeeklyWorkspace, row: WeeklyServerRow, range: TimelineRange) {
-  const reassignments = (workspace.routineReassignments ?? [])
-    .filter(change => change.resourceId === row.resourceId && overlaps(change, range));
-  const suppressions = workspace.suppressions.filter(change => change.resourceId === row.resourceId);
-  const ranges: (WeeklyServerAssignment & TimelineRange)[] = [];
-  for (const assignment of row.assignments) {
-    let pieces = [{ ...assignment, ...range }];
-    for (const change of reassignments) {
-      pieces = pieces.flatMap(piece => {
-        if (piece.groupId !== change.fromGroupId || !overlaps(piece, change)) return [piece];
-        const reassigned = { ...piece, groupId: change.groupId, purpose: change.purpose,
-          startAt: piece.startAt > change.startAt ? piece.startAt : change.startAt,
-          endAt: piece.endAt < change.endAt ? piece.endAt : change.endAt };
-        return [...subtractRanges(piece, [change]).map(remaining => ({ ...piece, ...remaining })), reassigned];
-      });
-    }
-    for (const piece of pieces) {
-      const excluded = suppressions.filter(change => !change.groupId || change.groupId === piece.groupId);
-      const covered = ranges.filter(existing => existing.groupId === piece.groupId);
-      for (const interval of subtractRanges({ startAt: piece.startAt, endAt: piece.endAt }, [...excluded, ...covered]))
-        ranges.push({ ...piece, ...interval });
-    }
-  }
-  return ranges;
-}
 
 function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, actor: Pick<Actor, "userId" | "displayName">) {
   const bookings = new Map(s.bookings.map(b => [b.id, b]));
