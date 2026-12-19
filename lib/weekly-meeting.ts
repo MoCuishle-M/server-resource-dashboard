@@ -239,6 +239,11 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
   // Manual hosts are reserved ahead of automatic tasks in the same priority tier.
   const drafts = demands.filter((d) => !d.publishedAt).sort((a, b) =>
     Number(!!b.high) - Number(!!a.high) || Number(!!b.manualResourceIds) - Number(!!a.manualResourceIds));
+  // Once the first slot has started, an unpublished task cannot reserve a later slot.
+  const upcomingDrafts = drafts.filter(d => {
+    const firstSlot = times.find(slot => d.slotIds.includes(slot.id));
+    return firstSlot && firstSlot.startAt >= now;
+  });
   const slots = times.map((slot) => {
     const free = pool.filter(
       (r) =>
@@ -261,17 +266,17 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
   const manualOptions = (taskId: string, slotIds: string[], high: boolean) => {
     const selected = slots.filter(x => slotIds.includes(x.slot.id));
     const group = demands.find(d => d.id === taskId)?.groupId;
-    const locked = new Set(drafts.flatMap(d => {
+    const locked = new Set(upcomingDrafts.flatMap(d => {
       if (d.id === taskId || !d.slotIds.some(id => slotIds.includes(id))) return [];
       return d.manualResourceIds ?? (!high && d.high ? assignments.get(d.id) ?? [] : []);
     }));
     return pool.filter(r => !locked.has(r.id) && selected.every(x => x.eligible.has(r.id) &&
       !w.suppressions.some(y => y.resourceId === r.id && y.groupId === group && overlaps(y, x.slot))));
   };
-  for (const d of drafts) {
-    const selected = slots.filter((x) => d.slotIds.includes(x.slot.id));
+  for (const d of upcomingDrafts) {
     const count = d.negotiated ?? d.desired;
-    if (!selected.length || selected[0].slot.startAt < now || !count) continue;
+    if (!count) continue;
+    const selected = slots.filter((x) => d.slotIds.includes(x.slot.id));
     const available = pool.filter((r) =>
       selected.every(
         (x) =>

@@ -706,6 +706,35 @@ test("green manual hosts survive partial publication, reject conflicts and can r
   assert.equal(out.bookings.filter(b => b.priority === "high").length, 6);
 });
 
+test("an unpublished green task stops locking its manual hosts when its first slot has started", () => {
+  const bare = "green-a3-bare";
+  const task = greenTask(bare, 8);
+  const saved = act(withGreen(), "save", { items: [task, { ...task, groupId: "g2", slotIds: task.slotIds.slice(1) }] });
+  const ready = act(saved, "negotiate");
+  const [first, second] = multi(ready).demands;
+  const selectHost = (state: State, demandId: string, at: string) => mutate(state, demoAdmin, {
+    type: "weekly.meeting.adjust", planId: current(state).id, section: "multi", editRevision: state.revision,
+    items: [{ id: demandId, manualResourceIds: ["bare1"] }],
+  }, at);
+  const pinned = selectHost(ready, first.id, now);
+  const initial = meetingMulti(pinned, current(pinned), now, bare);
+  const firstStart = initial.times.find(slot => slot.id === first.slotIds[0])!.startAt;
+  const afterStart = new Date(Date.parse(firstStart) + 60000).toISOString();
+  assert.equal(initial.manualOptions(second.id, second.slotIds, false).some(r => r.id === "bare1"), false);
+  assert.throws(() => selectHost(pinned, second.id, firstStart), /手选机器不可用/);
+
+  const running = meetingMulti(pinned, current(pinned), afterStart, bare);
+  assert.equal(running.assignments.has(first.id), false);
+  assert.ok(running.manualOptions(second.id, second.slotIds, false).some(r => r.id === "bare1"));
+  const picked = selectHost(pinned, second.id, afterStart);
+  const published = mutate(picked, demoAdmin, { type: "weekly.meeting.publish", planId: current(picked).id,
+    section: "multi", ids: [second.id], reviewedRevision: picked.revision }, afterStart);
+  assert.deepEqual(published.bookings.map(b => b.resourceId), ["bare1"]);
+
+  const reserved = publish(pinned, [first.id]);
+  assert.throws(() => selectHost(reserved, second.id, afterStart), /手选机器不可用/);
+});
+
 test("green A3 bare and Lingshu schedule whole hosts independently of blue, through partial publication", () => {
   let s = withGreen();
   const bare = "green-a3-bare", cloud = "green-a3-lingshu";
