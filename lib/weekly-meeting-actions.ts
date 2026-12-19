@@ -8,6 +8,7 @@ import {
   editRoutineShares,
   meetingBounds,
   meetingGroups,
+  meetingMulti,
   meetingPools,
   poolSlots,
   meetingRoutine,
@@ -36,8 +37,8 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     if (typeof v !== "string" || !v.trim() || v.length > max) fail("请填写有效的" + label);
     return v.trim();
   }
-  function list(v: unknown, label: string): string[] {
-    if (!Array.isArray(v) || v.length > 200 || v.some((x) => typeof x !== "string") || new Set(v).size !== v.length)
+  function list(v: unknown, label: string, limit = 200): string[] {
+    if (!Array.isArray(v) || v.length > limit || v.some((x) => typeof x !== "string") || new Set(v).size !== v.length)
       fail(label + "无效");
     return v;
   }
@@ -228,6 +229,11 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           d.taskTags = list(v.taskTags ?? [], "任务标签");
           if (d.taskTags.some((t) => !["开箱", "过点"].includes(t))) fail("任务标签无效");
           d.high = !!old?.high;
+          if (old?.manualResourceIds) {
+            if (old.desired !== desired || old.slotIds.join() !== slotIds.join())
+              fail("请先在调整中恢复自动分配，再修改卡数或时段");
+            d.manualResourceIds = old.manualResourceIds;
+          }
           d.requestedSlotIds = old && old.slotIds.join() === slotIds.join() ? old.requestedSlotIds : slotIds.slice();
         }
         if (old?.desired === desired) d.negotiated = old.negotiated;
@@ -280,12 +286,14 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       if (source === target || !source.slotIds.includes(slotId) || !target.slotIds.includes(slotId))
         fail("请选择同一时段内的两项任务");
       if (!!source.high !== !!target.high) fail("请先调整高优标记，再移动顺序");
+      if (!!source.manualResourceIds !== !!target.manualResourceIds) fail("请先恢复自动分配，再移动顺序");
       slots(source.slotIds, source.poolId);
       slots(target.slotIds, target.poolId);
       // Only reorder the positions occupied by peers in this slot. Other
       // priority tiers keep their tie-breaks even if stars change later.
       const indices = sec.demands.flatMap((d, i) =>
-        !d.publishedAt && !!d.high === !!source.high && d.slotIds.includes(slotId) ? [i] : [],
+        !d.publishedAt && !!d.high === !!source.high && !!d.manualResourceIds === !!source.manualResourceIds &&
+        d.slotIds.includes(slotId) ? [i] : [],
       );
       const peers = indices.map((i) => sec.demands[i]);
       const to = peers.indexOf(target);
@@ -300,6 +308,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     case "weekly.meeting.adjust": {
       negotiateOnly();
       if (!Array.isArray(a.items) || !a.items.length || a.items.length > 200) fail("请填写调整内容");
+      const checkHosts = new Set<WorkspaceDemand>();
       for (const item of a.items) {
         const d = editable(item?.id);
         if (item.quantity !== undefined) {
@@ -317,6 +326,24 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           d.continuous = d.slotIds.length > 1;
         }
         if (multi && item.high !== undefined) d.high = item.high === true;
+        if (item.manualResourceIds !== undefined) {
+          if (!multi || !d.poolId || d.poolId === "blue-a5") fail("仅绿区多机任务可指定机器");
+          if (a.editRevision !== s.revision) fail("排期已更新，请重新核对机器", 409);
+          const ids = list(item.manualResourceIds, "手选机器清单", 500);
+          if (ids.length) d.manualResourceIds = ids;
+          else delete d.manualResourceIds;
+        }
+        if (d.manualResourceIds && (item.manualResourceIds || item.quantity !== undefined || item.slotIds)) checkHosts.add(d);
+      }
+      const previews = new Map<MeetingPool, ReturnType<typeof meetingMulti>>();
+      for (const d of checkHosts) {
+        if (!d.manualResourceIds) continue;
+        const pool = d.poolId!;
+        if (!previews.has(pool)) previews.set(pool, meetingMulti(s, p, now, pool));
+        const preview = previews.get(pool)!;
+        const options = new Set(preview.manualOptions(d.id, d.slotIds, !!d.high).map(r => r.id));
+        if (!preview.assignments.has(d.id) || d.manualResourceIds.some(id => !options.has(id)))
+          fail("手选机器不可用或与协商卡数不符，请重新选机", 409);
       }
       summary = "调整分配";
       break;

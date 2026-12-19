@@ -140,17 +140,27 @@ export function meetingPool(s: State, p: WeeklyPlan) {
 }
 export const isReserved = (p: WeeklyPlan, r: Resource) => !!p.v2?.meeting?.reservedRacks.includes(rackOf(r));
 
-function priorDayPlan(s: State, week: string) {
+export function blueRoutinePlanIds(s: State) {
   // A cancelled blue allocation is still a baseline. Do not revive an earlier owner.
   // A meeting day snapshot is always blue, even when every group released its allocation.
   // Older mixed-pool plans need a resource check, independent of current visibility.
   const blue = new Set(s.resources.filter(r => r.zone === "blue" && r.family === "A5" && r.accessMode === "bare").map(r => r.id));
   const dayPlans = new Set(s.requests.filter(q => q.weeklySection === "day"
     && q.resourceIds.some(id => blue.has(id))).map(q => q.weeklyPlanId));
+  const published = s.weeklyPlans.filter(p => {
+    if (p.v2 ? !p.v2.sections.day.published : p.status !== "published") return false;
+    if (p.hasBlueRoutine !== undefined) return p.hasBlueRoutine;
+    if (p.v2?.meeting || dayPlans.has(p.id)) return true;
+    const rows = p.v2?.sections.day.published?.rows ?? p.rows;
+    return !p.v3 && rows?.some(row => blue.has(row.resourceId) && row.assignments.length);
+  });
+  return new Set(published.map(p => p.id));
+}
+
+function priorDayPlan(s: State, week: string) {
+  const baselines = blueRoutinePlanIds(s);
   return s.weeklyPlans
-    .filter(p => p.weekStart < week && (p.v2 ? p.v2.sections.day.published : p.status === "published")
-      && (p.v2?.meeting || dayPlans.has(p.id) || (!p.v3 && (p.v2?.sections.day.published?.rows ?? p.rows)?.some(row =>
-        blue.has(row.resourceId) && row.assignments.length))))
+    .filter(p => p.weekStart < week && baselines.has(p.id))
     .sort((a, b) => b.weekStart.localeCompare(a.weekStart))[0];
 }
 
@@ -226,7 +236,9 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
     if (!byMachine.has(b.resourceId)) byMachine.set(b.resourceId, []);
     byMachine.get(b.resourceId)!.push(b);
   }
-  const drafts = demands.filter((d) => !d.publishedAt).sort((a, b) => Number(!!b.high) - Number(!!a.high));
+  // Manual hosts are reserved ahead of automatic tasks in the same priority tier.
+  const drafts = demands.filter((d) => !d.publishedAt).sort((a, b) =>
+    Number(!!b.high) - Number(!!a.high) || Number(!!b.manualResourceIds) - Number(!!a.manualResourceIds));
   const slots = times.map((slot) => {
     const free = pool.filter(
       (r) =>
@@ -243,9 +255,19 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
     ));
     const requested = pending.reduce((n, d) => n + (d.negotiated ?? d.desired), committed);
     const freeIds = new Set(free.map(r => r.id));
-    return { slot, free: freeIds, capacity: capacityOf(freeIds) + committed, requested, pending };
+    return { slot, free: freeIds, eligible: new Set(freeIds), capacity: capacityOf(freeIds) + committed, requested, pending };
   });
   const assignments = new Map<string, string[]>();
+  const manualOptions = (taskId: string, slotIds: string[], high: boolean) => {
+    const selected = slots.filter(x => slotIds.includes(x.slot.id));
+    const group = demands.find(d => d.id === taskId)?.groupId;
+    const locked = new Set(drafts.flatMap(d => {
+      if (d.id === taskId || !d.slotIds.some(id => slotIds.includes(id))) return [];
+      return d.manualResourceIds ?? (!high && d.high ? assignments.get(d.id) ?? [] : []);
+    }));
+    return pool.filter(r => !locked.has(r.id) && selected.every(x => x.eligible.has(r.id) &&
+      !w.suppressions.some(y => y.resourceId === r.id && y.groupId === group && overlaps(y, x.slot))));
+  };
   for (const d of drafts) {
     const selected = slots.filter((x) => d.slotIds.includes(x.slot.id));
     const count = d.negotiated ?? d.desired;
@@ -258,6 +280,14 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
       ),
     );
     if (capacityOf(available.map(r => r.id)) < count) continue;
+    if (green && d.manualResourceIds) {
+      const ids = d.manualResourceIds;
+      const total = capacityOf(ids);
+      if (total < count || ids.some(id => !available.some(r => r.id === id) || total - units(id) >= count)) continue;
+      assignments.set(d.id, ids);
+      for (const x of selected) for (const id of ids) x.free.delete(id);
+      continue;
+    }
     // Prefer a single cabinet, then pack across cabinets in node order.
     const racks = new Map<string, Resource[]>();
     for (const r of available) {
@@ -265,8 +295,9 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
       if (!racks.has(key)) racks.set(key, []);
       racks.get(key)!.push(r);
     }
-    const batch = [...racks.values()].find(items => capacityOf(items.map(r => r.id)) >= count) ?? available;
-    const ids = green ? selectCardHosts(batch, units, count) : batch.slice(0, count).map((r) => r.id);
+    const rack = [...racks.values()].find(items => capacityOf(items.map(r => r.id)) >= count);
+    const batch = rack ?? available;
+    const ids = green ? selectCardHosts(batch, units, count, !!rack) : batch.slice(0, count).map((r) => r.id);
     assignments.set(d.id, ids);
     for (const x of selected) for (const id of ids) x.free.delete(id);
   }
@@ -284,12 +315,13 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
       total(b.groupId).allocated += hours(b) * units(b.resourceId);
       total(b.groupId).published += hours(b) * units(b.resourceId);
     }
-  return { slots, assignments, live, totals, drafts, capacityOf, demands, times };
+  return { slots, assignments, live, totals, drafts, capacityOf, demands, times, manualOptions };
 }
 
 // Whole hosts stay exclusive across all selected slots. Prefer the smallest
 // sufficient host for the last part of a request.
-function selectCardHosts(batch: Resource[], units: (id: string) => number, remaining: number) {
+function selectCardHosts(batch: Resource[], units: (id: string) => number, count: number, singleRack: boolean) {
+  let remaining = count;
   const available = batch.map(r => r.id).sort((a, b) => units(a) - units(b));
   const ids: string[] = [];
   while (remaining > 0 && available.length) {
@@ -298,6 +330,26 @@ function selectCardHosts(batch: Resource[], units: (id: string) => number, remai
     const [id] = available.splice(index === -1 ? available.length - 1 : index, 1);
     ids.push(id);
     remaining -= units(id);
+  }
+  if (!singleRack || remaining === 0) return ids;
+  // Avoid stranding cards on mixed racks, e.g. use 2+2+2 for 6 and keep 8-card hosts free.
+  const last = new Map<number, string>();
+  for (const { id } of batch) {
+    for (const sum of [0, ...last.keys()]) {
+      const next = sum + units(id);
+      if (next > count || last.has(next)) continue;
+      last.set(next, id);
+      if (next === count) {
+        const exact: string[] = [];
+        let n = count;
+        while (n > 0) {
+          const host = last.get(n)!;
+          exact.push(host);
+          n -= units(host);
+        }
+        return exact;
+      }
+    }
   }
   return ids;
 }

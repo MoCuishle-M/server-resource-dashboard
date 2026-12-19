@@ -233,6 +233,8 @@ test("Monday lunch starts the new week, restores the routine at 14:00 and does n
       const routine = rows.find((x) => x.id !== b.id)!;
       assert.equal(routine.startAt, b.endAt);
       assert.equal(chinaStamp(routine.endAt), "2026-12-21 12:00");
+      const restored = mutate(out, demoAdmin, { type: "request.cancel", id: b.requestId }, now);
+      assert.equal(activeBookings(restored, b.startAt).find(x => x.resourceId === b.resourceId)?.requestId, routine.requestId);
     }
   }
 });
@@ -419,6 +421,24 @@ const ownersAt = (s: State, id: string, at: string) =>
   activeBookings(s, at).filter(b => b.resourceId === id).map(b => b.groupId).sort();
 
 for (const dayFirst of [true, false]) {
+  test("restored lunch stays cancellable with the original shared routine, dayFirst=" + dayFirst, () => {
+    const { s, id, task } = sharedLunch(true);
+    const live = dayFirst ? publish(day(s), [task.id]) : day(publish(s, [task.id]));
+    const b = preview(live).live.get(task.id)!.find(b => b.resourceId === id)!;
+    const original = live.requests.find(q => q.weeklySection === "day" && q.groupId === "g1" && q.resourceIds.includes(id))!;
+    const restored = mutate(live, demoAdmin, { type: "request.cancel", id: b.requestId }, now);
+    const at = (minutes: number) => new Date(Date.parse(b.startAt) + minutes * 60000).toISOString();
+    assert.equal(restored.requests.length, live.requests.length);
+    assert.equal(activeBookings(restored, at(30)).find(x => x.resourceId === id && x.groupId === "g1")?.requestId, original.id);
+    const partial = mutate(restored, demoContact, { type: "request.cancelPartial", id: original.id,
+      resourceIds: [id], startAt: at(-30), endAt: at(150), note: "上午至下午" }, now);
+    for (const m of [-30, 0, 60, 120, 149]) assert.deepEqual(ownersAt(partial, id, at(m)), ["g2"]);
+    for (const m of [-31, 150]) assert.deepEqual(ownersAt(partial, id, at(m)), ["g1", "g2"]);
+    const all = mutate(restored, demoContact, { type: "request.cancel", id: original.id }, now);
+    assert.deepEqual(ownersAt(all, id, b.startAt), ["g2"]);
+    assert.deepEqual(ownersAt(all, id, b.endAt), ["g2"]);
+  });
+
   test("online multi cancellation restores both owners and leaves other hosts alone, dayFirst=" + dayFirst, () => {
     const { s, id, task } = sharedLunch(true);
     const live = dayFirst ? publish(day(s), [task.id]) : day(publish(s, [task.id]));
@@ -547,6 +567,22 @@ function publishExcelRack(s: State, weekStart: string, poolId: "blue-a5" | "gree
   return s;
 }
 
+test("an entirely hidden Excel blue rack still sets the contact's baseline without exposing hosts", () => {
+  const first = day(meetingDemo(now));
+  const second = publishExcelRack(first, "2026-12-21", "blue-a5");
+  const ids = second.resources.filter(r => r.id.startsWith("server-12-")).map(r => r.id);
+  const hidden = mutate(second, demoAdmin, { type: "resource.bulkUpdate", ids, changes: { hidden: true } }, now);
+  const next = smallWeek(hidden, "2026-12-28", "server-02-0");
+  const contact = serializePublic(next, demoContact, now, true);
+  assert.ok(!contact.resources.some(r => ids.includes(r.id)));
+  assert.ok(!contact.requests.some(q => q.resourceIds.some(id => ids.includes(id))));
+  for (const state of [next, contact]) {
+    const inherited = meetingRoutine(state, state.weeklyPlans.at(-1)!, now);
+    assert.equal(inherited.sourceWeek, "2026-12-21");
+    assert.equal(inherited.groups[0].count, 0);
+  }
+});
+
 test("green-only Excel publication does not replace the latest blue routine baseline", () => {
   const published = day(meetingDemo(now));
   const green = publishExcelRack(published, "2026-12-21", "green-a3-bare");
@@ -606,6 +642,60 @@ function withGreen(blue = true) {
 const greenTask = (poolId: string, desired: number) => ({
   poolId, title: "训练验证", groupId: "g1", desired, operator: { name: "测试" },
   slotIds: [poolId + "/0-21", poolId + "/0-24"],
+});
+
+function mixedRack() {
+  let s = withGreen();
+  const bare = "green-a3-bare" as const;
+  for (const [id, cards] of [["bare3", 8], ["small2", 2], ["small3", 2]] as const) {
+    s.resources.push({ ...s.resources.find(r => r.id === "bare1")!, id, name: id, ip: "192.0.2." + s.resources.length });
+    ws(s).meeting!.green!.push({ resourceId: id, poolId: bare, cards });
+  }
+  s = act(s, "save", { items: [greenTask(bare, 6), greenTask(bare, 24)] }, demoContact);
+  s = act(s, "negotiate");
+  const [first, second] = multi(s).demands;
+  s = act(s, "adjust", { items: [{ id: first.id, high: true }] });
+  return { s, bare, first, second, small: ["small", "small2", "small3"] };
+}
+
+test("mixed card hosts in one rack fit high-priority 6 and 24 cards in both slots", () => {
+  const { s, first, second, small, bare } = mixedRack();
+  const preview = meetingMulti(s, current(s), now, bare);
+  assert.deepEqual(new Set(preview.assignments.get(first.id)), new Set(small));
+  assert.deepEqual(new Set(preview.assignments.get(second.id)), new Set(["bare1", "bare2", "bare3"]));
+  const out = publish(s, [first.id, second.id]);
+  assert.equal(out.bookings.filter(b => b.status === "scheduled").length, 12);
+  assert.ok(out.bookings.every(b => (b.priority === "high") === small.includes(b.resourceId)));
+});
+
+test("green manual hosts survive partial publication, reject conflicts and can revert to automatic", () => {
+  const { s, first, second, small, bare } = mixedRack();
+  const pick = (state: State, manualResourceIds: string[], actor = demoAdmin, editRevision = state.revision) =>
+    act(state, "adjust", { editRevision, items: [{ id: first.id, manualResourceIds }] }, actor);
+  assert.throws(() => pick(s, small, demoContact));
+  assert.throws(() => pick(s, small, demoAdmin, s.revision - 1));
+  for (const ids of [["small"], ["cloud"], ["bare1", "bare1"], ["bare1", "small"], ["server-02-0"]])
+    assert.throws(() => pick(s, ids));
+  const pinned = pick(s, ["bare2"]);
+  const result = (state: State) => meetingMulti(state, current(state), now, bare);
+  assert.deepEqual(result(pinned).assignments.get(first.id), ["bare2"]);
+  assert.equal(result(pinned).assignments.has(second.id), false);
+  assert.equal(result(pick(pinned, [])).assignments.has(second.id), true);
+  const fixed = pick(pinned, small);
+  const both = act(fixed, "adjust", { editRevision: fixed.revision,
+    items: [{ id: second.id, manualResourceIds: ["bare1", "bare2", "bare3"] }] });
+  assert.throws(() => pick(both, ["bare1"]), /手选机器不可用/);
+  const partial = publish(fixed, [second.id]);
+  assert.deepEqual(result(partial).assignments.get(first.id), small);
+  assert.throws(() => pick(partial, ["bare2"]));
+  const stale = structuredClone(partial);
+  stale.resources.find(r => r.id === "small")!.hidden = true;
+  assert.throws(() => publish(stale, [first.id]));
+  const redacted = serializePublic(stale, demoContact, now, true);
+  assert.deepEqual(multi(redacted).demands[0].manualResourceIds, []);
+  assert.equal(result(redacted).assignments.has(first.id), false);
+  const out = publish(partial, [first.id]);
+  assert.equal(out.bookings.filter(b => b.priority === "high").length, 6);
 });
 
 test("green A3 bare and Lingshu schedule whole hosts independently of blue, through partial publication", () => {

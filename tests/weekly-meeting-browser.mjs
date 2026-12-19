@@ -535,7 +535,16 @@ try {
   await btn("多机任务").click();
   await btn(/^绿区 A3 裸机/).click();
   await btn("开始协商").click();
+  await btn("调整").click();
+  await modal.getByRole("button", { name: "手动选机" }).click();
+  await expect(btn("确认调整")).toBeDisabled();
+  await machine("A3裸机样例").click();
+  await expect(modal).toContainText("已选 1 台 · 8 / 8 卡");
+  await btn("确认调整").click();
+  await expect(modal).toHaveCount(0);
+  expect(state.weeklyPlans[1].v2.sections.multi.demands[0].manualResourceIds).toEqual(["gb1"]);
   await btn("核对发布 · 1").click();
+  await expect(modal).toContainText("手选 A3裸机样例");
   await expect(modal).toContainText("8 卡");
   await btn("确认发布").click();
   await expect(modal).toHaveCount(0);

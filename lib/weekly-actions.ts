@@ -1,5 +1,6 @@
 import type { Action, Actor, State, WeeklyAllocation, WeeklyDemand, WeeklyLine, WeeklyPlan } from "./types";
 import { applyMeeting } from "./weekly-meeting-actions";
+import { blueRoutinePlanIds } from "./weekly-meeting";
 import { calendarRange } from "./schedule";
 import { isResourceHidden } from "./resource-policy";
 import { checkWeeklyPlan, demandRange, suggestWeeklyPlan, weeklyCategoryLabels, weeklyDemands } from "./weekly-planner";
@@ -221,6 +222,8 @@ function visibleWorkspace(p: WeeklyPlan, hidden: Set<string>, contact: boolean, 
     const redact = (value: Pick<typeof sec, "rows" | "allocations" | "demands">) => {
       const privateIds = new Set(value.allocations.filter(a => a.resourceIds.some(id => hidden.has(id))).map(a => a.demandId));
       value.demands = value.demands.filter(d => !privateIds.has(d.id)).map(d => {
+        if (!contact) delete d.manualResourceIds;
+        else if (d.manualResourceIds?.some(id => hidden.has(id))) d.manualResourceIds = [];
         if (!contact || d.groupId !== group) delete d.operator;
         return { ...d, applicantName: contact ? d.applicantName : "" };
       });
@@ -252,6 +255,7 @@ function visibleWorkspace(p: WeeklyPlan, hidden: Set<string>, contact: boolean, 
 export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyPlans" | "weeklyDemands"> {
   if (actor.role === "admin") return { weeklyPlans: s.weeklyPlans, weeklyDemands: s.weeklyDemands };
   const contact = actor.role === "contact";
+  const baselines = contact ? blueRoutinePlanIds(s) : undefined;
   const hidden = new Set(s.resources.filter(r => isResourceHidden(r, actor)).map(r => r.id));
   const privateDemand = new Set(s.weeklyDemands.filter(d => d.lines.some(l => l.preferredResourceIds.some(id => hidden.has(id)))
     || s.weeklyPlans.some(p => p.allocations.some(a => a.demandId === d.id && a.resourceIds.some(id => hidden.has(id))))).map(d => d.id));
@@ -262,6 +266,7 @@ export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyP
   return {
     weeklyDemands: visible.map(d => own(d.id) ? d : { ...d, applicantId: "", reason: "", timeNote: "", shareNote: "", shareWithDemandIds: [], lines: d.lines.map(l => ({ ...l, preferredResourceIds: [] })) }),
     weeklyPlans: plans.map(p => ({ ...p,
+      ...(baselines && p.status === "published" ? { hasBlueRoutine: baselines.has(p.id) } : {}),
       ...(p.v3 ? { v3: publicWeeklyExcel(p.v3, actor, hidden) } : {}),
       ...(p.v2 ? { v2: visibleWorkspace(p, hidden, contact, actor.groupId) } : {}),
       resourceIds: p.resourceIds?.filter(id => !hidden.has(id)),

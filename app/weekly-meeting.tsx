@@ -251,7 +251,7 @@ function Existing({ plan, ...props }: PlanProps) {
 
 type Edit =
   | { kind: "edit"; d?: WorkspaceDemand; slot?: string }
-  | { kind: "move"; d: WorkspaceDemand; slots: string[] }
+  | { kind: "move"; d: WorkspaceDemand; slots: string[]; manual?: string[]; high?: boolean; quantity?: string }
   | { kind: "publish"; revision: number };
 
 type TaskDrag = { id: string; slotId: string; revision: number };
@@ -361,6 +361,13 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const mine = sec.demands.find((d) => d.groupId === s.actor.groupId);
 
   const result = meetingMulti(s, p, s.now, poolId);
+  const picking = edit?.kind === "move" && unit === "卡" ? edit : undefined;
+  const choices = picking?.manual ? result.manualOptions(picking.d.id, picking.slots, picking.high ?? !!picking.d.high) : [];
+  const picked = picking?.manual ?? [];
+  const pickedCards = result.capacityOf(picked);
+  const needed = picking ? Number(picking.quantity ?? picking.d.negotiated ?? picking.d.desired) : 0;
+  const invalidPick = picking?.manual && (!needed || pickedCards < needed ||
+    picked.some(id => !choices.some(r => r.id === id) || pickedCards - result.capacityOf([id]) >= needed));
   const counts = Object.fromEntries(Object.entries(quantities).map(([k, v]) => [k, Number(v)]));
   const day = meetingRoutine(s, p, s.now, counts);
   const drafts = result.drafts,
@@ -394,6 +401,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     if (!negotiate || busy || d === target) return;
     if (!canRank(d) || !canRank(target)) return setError("已发布或已开始的任务不能调整顺序。");
     if (!!d.high !== !!target.high) return setError("高优任务排在普通任务前面。跨优先级调整请先修改星标。");
+    if (!!d.manualResourceIds !== !!target.manualResourceIds) return setError("同优先级的手选任务优先占用指定机器，请先恢复自动分配。");
     setError("");
     void action("reorder", { id: d.id, targetId: target.id, slotId });
   }
@@ -410,7 +418,8 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
       return;
     }
     setError("");
-    if (duration(result.times, slots) !== duration(result.times, d.slotIds)) setEdit({ kind: "move", d, slots });
+    if (d.manualResourceIds || duration(result.times, slots) !== duration(result.times, d.slotIds))
+      setEdit({ kind: "move", d, slots, manual: d.manualResourceIds });
     else void adjust(d, { slotIds: slots });
   }
   const names = (id: string) => groupName(s, id);
@@ -428,7 +437,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     setEdit({ kind: "publish", revision: s.revision });
   };
   const close = () => setEdit(undefined);
-  const pickSlot = (d: WorkspaceDemand) => setEdit({ kind: "move", d, slots: d.slotIds });
+  const pickSlot = (d: WorkspaceDemand) => setEdit({ kind: "move", d, slots: d.slotIds, manual: d.manualResourceIds });
   const own = (d: WorkspaceDemand) => admin || d.groupId === s.actor.groupId;
   const dayBookings = new Set(
     s.requests.filter((q) => q.weeklyPlanId === p.id && q.weeklySection === "day").map((q) => q.id),
@@ -592,6 +601,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   <td className="wm-quantity">
                     <div>
                       <span>申请 </span>{d.desired} / <span>协商 </span>{d.negotiated ?? d.desired} {unit}
+                      {!d.publishedAt && d.manualResourceIds && <span className="wm-tag">手选</span>}
                     </div>
                     <small>
                       {maxCount > 0 ? (
@@ -1159,6 +1169,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   quantity: Number(form.get("count")),
                   slotIds: edit.slots,
                   high: form.has("high"),
+                  ...(picking ? { manualResourceIds: picked } : {}),
                 })
               )
                 close();
@@ -1175,17 +1186,51 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   max={edit.d.desired}
                   name="count"
                   defaultValue={edit.d.negotiated ?? edit.d.desired}
+                  onChange={e => setEdit({ ...edit, quantity: e.target.value })}
                 />
               </label>
               <label>
-                <input type="checkbox" name="high" defaultChecked={!!edit.d.high} /> 高优
+                <input type="checkbox" name="high" defaultChecked={!!edit.d.high}
+                  onChange={e => setEdit({ ...edit, high: e.target.checked })} /> 高优
               </label>
             </div>
             <TaskDescription text={edit.d.title} />
             <Slots now={s.now} slots={result.times} ids={edit.slots} onChange={(slots) => setEdit({ ...edit, slots })} />
+            {picking && (
+              <div className="wm-picker">
+                <div className="wm-line">
+                  <span className="wm-tags">
+                    <button type="button" aria-pressed={!edit.manual} onClick={() => setEdit({ ...edit, manual: undefined })}>自动分配</button>
+                    <button type="button" aria-pressed={!!edit.manual} onClick={() => setEdit({ ...edit, manual: edit.manual ?? [] })}>手动选机</button>
+                  </span>
+                  {edit.manual && <>
+                    <span aria-live="polite" className={invalidPick ? "wm-error" : undefined}>
+                      已选 {picked.length} 台 · {pickedCards} / {needed} 卡
+                      {picked.some(id => !choices.some(r => r.id === id)) ? " · 机器已不可用" :
+                        invalidPick && pickedCards > needed ? " · 请移除多余机器" : ""}
+                    </span>
+                    <button className="text-button" type="button" onClick={() => setEdit({ ...edit, manual: [] })}>清空</button>
+                  </>}
+                </div>
+                {edit.manual && !choices.length && <small>所选时段没有可选机器</small>}
+                {[...new Set(choices.map(rackOf))].map(rack => (
+                  <div key={rack} className="wm-pick-rack">
+                    <strong>{/^\d+$/.test(rack) ? rack + "柜" : rack}</strong>
+                    <div className="wm-pick-grid">
+                      {choices.filter(r => rackOf(r) === rack).map(r => (
+                        <button key={r.id} type="button" title={machineLabel(r)} aria-pressed={picked.includes(r.id)}
+                          onClick={() => setEdit({ ...edit, manual: picked.includes(r.id) ? picked.filter(id => id !== r.id) : [...picked, r.id] })}>
+                          <span>{machineLabel(r)}</span><small>{result.capacityOf([r.id])} 卡</small>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             <footer className="modal-footer">
               <span>原时长 {duration(result.times, edit.d.slotIds)} 小时</span>
-              <button className="button primary" disabled={busy || !consecutive(result.times, edit.slots)}>
+              <button className="button primary" disabled={busy || !!invalidPick || !consecutive(result.times, edit.slots)}>
                 确认调整
               </button>
             </footer>
@@ -1220,6 +1265,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                         .map(slotLabel)
                         .join("、")}{" "}
                       · {result.assignments.get(d.id)!.length} 台{unit === "卡" && " · " + result.capacityOf(result.assignments.get(d.id)!) + " 卡"}
+                      {d.manualResourceIds && " · 手选 " + resourceNames(s, d.manualResourceIds)}
                     </small>
                   </div>
                 </label>

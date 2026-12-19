@@ -15,16 +15,21 @@ function add(
   resourceId: string,
   ranges: TimelineRange[],
   sharedRoutine = false,
+  original?: UsageRequest,
 ) {
   if (!ranges.length) return;
-  const requestId = crypto.randomUUID();
-  s.requests.push({
+  const requestId = original?.id ?? crypto.randomUUID();
+  // A multi task may already cover the start of the week. Only the initial
+  // routine application spans the week. A fallback fragment keeps its own bounds.
+  const initialDay = entry.weeklySection === "day" && !p.v2!.sections.day.published;
+  const dayStart = initialDay && p.v2!.startAt > now ? p.v2!.startAt : now;
+  if (!original) s.requests.push({
     id: requestId,
     weeklyPlanId: p.id,
     ...entry,
     resourceIds: [resourceId],
-    startAt: ranges[0].startAt,
-    endAt: ranges[ranges.length - 1].endAt,
+    startAt: initialDay ? dayStart : ranges[0].startAt,
+    endAt: initialDay ? p.endAt! : ranges[ranges.length - 1].endAt,
     status: "approved",
     applicantId: actor.userId,
     applicantName: actor.displayName,
@@ -42,7 +47,7 @@ function add(
       purpose: entry.purpose,
       startAt,
       endAt,
-      priority: entry.priority,
+      priority: original?.priority ?? entry.priority,
       ...(sharedRoutine ? { sharedRoutine: true } : {}),
       status: "scheduled",
       parentId: "",
@@ -141,8 +146,13 @@ export function restoreRoutineAfterCancellation(
   ]);
   for (const window of free) {
     for (const { groupId, purpose, demandId, startAt, endAt } of routineRanges(w, row, window)) {
+      // The multi booking interrupted this application. Keep its cancellation and
+      // reassignment boundary, including when the multi slot was published first.
+      const original = s.requests.find(r => r.weeklyPlanId === p.id && r.weeklySection === "day" &&
+        r.weeklyDemandId === demandId && r.groupId === groupId && r.resourceIds.includes(resourceId) &&
+        r.status === "approved" && r.startAt <= startAt && r.endAt >= endAt);
       add(s, p, actor, now, { groupId, purpose: purpose || "常态分配", weeklyDemandId: demandId,
-        priority: "normal", weeklySection: "day" }, resourceId, [{ startAt, endAt }], row.assignments.length > 1);
+        priority: "normal", weeklySection: "day" }, resourceId, [{ startAt, endAt }], row.assignments.length > 1, original);
     }
   }
 }

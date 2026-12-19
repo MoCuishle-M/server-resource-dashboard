@@ -185,6 +185,8 @@ export type WeeklyAllocation = {
   note: string;
 };
 export type WeeklyPlan = {
+  // Derived before redacting hidden machines from a contact's history.
+  hasBlueRoutine?: boolean;
   v3?: WeeklyExcelPlan;
   v2?: WeeklyWorkspace;
   endAt?: string;
@@ -267,6 +269,7 @@ export type WeeklyExcelPlan = {
 };
 export type WeeklySlot = { id: string; label: string; startAt: string; endAt: string; enabled: boolean; saturdayDay: boolean };
 export type WorkspaceDemand = {
+  manualResourceIds?: string[];
   poolId?: MeetingPool;
   requestedSlotIds?: string[];
   operator?: { name: string };
