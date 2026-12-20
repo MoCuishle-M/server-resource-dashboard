@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
 import { Miniflare } from "miniflare";
-import { emptyState, serializePublic } from "../lib/domain";
-import { liveHistory, liveView, readFleetSnapshots, readLive } from "../lib/npu-live";
-import { loadCurrentUseState } from "../lib/repository";
+import { emptyState, mutate, serializePublic } from "../lib/domain";
+import { liveHistory, liveLocation, liveView, readFleetSnapshots, readLive } from "../lib/npu-live";
+import { loadCurrentUseState, loadState, saveState } from "../lib/repository";
 import { layoutGroupAvailability } from "../lib/schedule";
-import type { Actor, Booking, Resource, UsageRequest } from "../lib/types";
+import type { Actor, Booking, Resource, State, UsageRequest } from "../lib/types";
 
 const base = Date.parse("2026-11-26T00:00:00+08:00");
 const at = (minute: number) => base + minute*60_000;
@@ -34,6 +34,39 @@ const state = {...emptyState(), groups, resources:[makeResource("r1"),makeResour
     booking("already-dedicated","r4",1100,1260,"g1","high"), booking("daily-4","r4",950,1400),
   ],
 };
+
+test("dynamic rack visibility includes new inventory but preserves reservations and role restrictions", () => {
+  const admin: Actor = {...actor, role:"admin"};
+  const resources = [1,2,9,11,12,13,14,15,16].flatMap(rack =>
+    Array.from({length:8}, (_, i) => ({...makeResource("r"+rack+"-"+i), rack:"计算柜"+String(rack).padStart(2,"0")})));
+  const s = {...emptyState(), groups, resources, bookings:[
+    booking("shared","r12-3",900,1400), booking("extra","r13-7",900,1400),
+    booking("base","r16-6",900,1400), booking("other","r16-6",1000,1300,"g2","high"),
+  ]};
+  const count = (data: State) => data.resources.filter(r => liveLocation(r, data.settings, visitor)).length;
+  const ids = (data: State) => liveView(data,visitor,"g1",now,1,[],[]).machines.map(m => m.id);
+  assert.equal(count(s), 72);
+  assert.deepEqual(ids(s), ["r12-3","r13-7"]);
+  const action = {type:"site.liveRacks", changes:[{rack:13, visible:false}]};
+  for (const user of [visitor,actor,{...actor,role:"member" as const}])
+    assert.throws(() => mutate(s,user,action), {status:403});
+  for (const changes of [[null], [{rack:13, visible:"false"}], [{rack:99,visible:true}], [...action.changes,...action.changes]])
+    assert.throws(() => mutate(s,admin,{...action,changes}), {status:400});
+  const saved = mutate(s,admin,action);
+  assert.equal(count(saved),64);
+  assert.deepEqual(ids(saved),["r12-3"]);
+  assert.deepEqual(saved.bookings,s.bookings);
+  assert.deepEqual(saved.resources,s.resources);
+  const next = mutate(saved,admin,{type:"site.settings",announcement:"test"});
+  next.resources.push({...makeResource("r17"), rack:"17柜"});
+  assert.equal(count(serializePublic(next, visitor, iso(1200), true)),65);
+  assert.equal(count(mutate(next,admin,{type:"site.liveRacks", changes:[{rack:13,visible:true}]})),73);
+  const retired = {...makeResource("r04"),rack:"计算柜04"};
+  assert.equal(liveLocation(retired,s.settings,admin),null);
+  assert.equal(liveLocation(retired,{...s.settings,excludedLiveRacks:[]},visitor),null);
+  for (const override of [{hidden:true},{deleted:true},{zone:"green" as const},{ip:""},{rack:"unknown"}])
+    assert.equal(liveLocation({...resources[0], ...override},s.settings,admin),null);
+});
 
 test("ordinary availability stops at a same-group multi-node handoff and excludes currently dedicated machines", () =>{
   const data=liveView(state,actor,"g1",now,1,[],[]);
@@ -150,6 +183,13 @@ test("live D1 query preserves inherited task sections while omitting unrelated h
     assert.deepEqual(await readFleetSnapshots(db, liveState, visitor), [
       {id:"r1", snapshot:{at:now, expected:1, cards:[{state:"idle"}]}},
     ]);
+    const original = await loadState(db);
+    const updated = mutate(original, {...actor,role:"admin"}, {type:"site.liveRacks",changes:[{rack:9,visible:false}]});
+    await saveState(db,original,updated);
+    const filtered = await loadCurrentUseState(db,null,null,iso(900));
+    assert.deepEqual(filtered.settings.excludedLiveRacks, (await loadState(db)).settings.excludedLiveRacks);
+    assert.deepEqual(await readFleetSnapshots(db,filtered,visitor), []);
+    assert.deepEqual((await readLive(db,filtered,actor,url,now)).machines, []);
   } finally {
     await mf.dispose();
   }

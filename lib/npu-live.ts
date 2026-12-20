@@ -1,21 +1,21 @@
 import { DomainError } from "./domain";
 import { dedicatedBooking, layoutGroupAvailability, shiftDate } from "./schedule";
 import { minuteMs, type NpuCard, type NpuDay, type NpuLatest } from "./npu-usage";
-import { canViewNpuFleet, canViewNpuUsage, isResourceHidden } from "./resource-policy";
+import { canViewNpuFleet, canViewNpuUsage, excludedLiveRacks, isResourceHidden, liveRackNumber } from "./resource-policy";
 import type { Actor, Booking, Resource, State } from "./types";
 
 const date = (at: number) => new Date(at + 8 * 60 * minuteMs).toISOString().slice(0, 10);
 const dayStart = (day: string) => Date.parse(`${day}T00:00:00+08:00`);
-const rackPattern = /^(?:计算柜|机柜|柜|A|B)?\s*0*([1-9]\d?)$/i;
-const monitoredRacks = new Set([1, 2, 9, 11, 12]);
 const busy = new Set(["active", "occupied_low", "occupied_unknown"]);
 const at = (value: string) => Date.parse(value);
 const iso = (value: number) => new Date(value).toISOString();
 export const allLiveGroups = "all";
 
-export function liveLocation(resource: Pick<Resource, "name" | "rack" | "zone">, monitoredOnly = true) {
-  const rack = Number(resource.rack?.trim().match(rackPattern)?.[1]);
-  if (!rack || resource.zone !== "blue" || monitoredOnly && !monitoredRacks.has(rack)) return null;
+export function liveLocation(resource: Resource, settings: State["settings"], actor: Actor, view: "fleet" | "current" = "fleet") {
+  // Only admins checking a group's current assignments can see hidden resources.
+  if (view === "fleet" && resource.hidden) return null;
+  const rack = liveRackNumber(resource);
+  if (rack === null || excludedLiveRacks(settings).includes(rack) || isResourceHidden(resource, actor)) return null;
   const slot = Number(resource.name.match(/(?:CPU|节点)\s*[-_]?\s*(\d+)\s*$/i)?.[1]) || null;
   return {rack, slot};
 }
@@ -45,7 +45,7 @@ function unionWindows(windows: Window[]) {
   return merged;
 }
 
-function liveCandidates(state: Pick<State, "resources" | "bookings" | "requests">, actor: Actor, groups: LiveGroup[], now: number, since: number) {
+function liveCandidates(state: Pick<State, "resources" | "bookings" | "requests" | "settings">, actor: Actor, groups: LiveGroup[], now: number, since: number) {
   const isDedicated = dedicatedBooking(state.requests);
   const byResource = new Map<string, Booking[]>();
   for (const booking of state.bookings) {
@@ -55,8 +55,8 @@ function liveCandidates(state: Pick<State, "resources" | "bookings" | "requests"
     byResource.set(booking.resourceId, rows);
   }
   return state.resources.flatMap(resource => {
-    const location = liveLocation(resource);
-    if (!location || resource.deleted || resource.hidden && actor.role !== "admin") return [];
+    const location = liveLocation(resource, state.settings, actor, "current");
+    if (!location) return [];
     const bookings = byResource.get(resource.id) ?? [];
     const ordinary = bookings.filter(b => !isDedicated(b));
     const currentGroups = new Set(ordinary.filter(b => at(b.startAt) <= now && now < at(b.endAt)).map(b => b.groupId));
@@ -171,8 +171,7 @@ export type FleetSnapshot = { at: number; expected: number; cards: Pick<NpuCard,
 
 export async function readFleetSnapshots(db: D1Database, state: State, actor: Actor) {
   if (!canViewNpuFleet(actor)) throw new DomainError(403, "当前账号无权查看服务器与卡状态");
-  const visible = new Set(state.resources.filter(resource => liveLocation(resource) &&
-    !resource.deleted && !resource.hidden && resource.ip.trim() && !isResourceHidden(resource, actor)).map(resource => resource.id));
+  const visible = new Set(state.resources.filter(resource => liveLocation(resource, state.settings, actor)).map(resource => resource.id));
   const {results} = await db.prepare("SELECT resource_id, expected, sampled_at, cards FROM npu_latest")
     .all<{resource_id: string; expected: number; sampled_at: number; cards: string}>();
   return results.filter(row => visible.has(row.resource_id)).map(row => ({

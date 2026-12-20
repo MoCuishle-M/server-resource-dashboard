@@ -115,7 +115,13 @@ export type Audit = {
 };
 export type WeeklyServerAssignment = { groupId: string; purpose: string; demandId?: string; lineId?: string };
 export type WeeklyServerRow = { resourceId: string; assignments: WeeklyServerAssignment[]; specialNote: string };
-export type SiteSettings = { announcement: string; authorSignature: string; weeklyDefaults?: WeeklyServerRow[]; weeklyPoolIds?: string[] };
+export type SiteSettings = {
+  announcement: string;
+  authorSignature: string;
+  weeklyDefaults?: WeeklyServerRow[];
+  weeklyPoolIds?: string[];
+  excludedLiveRacks?: number[];
+};
 export type AdminInvitation = {
   id: string;
   email: string;

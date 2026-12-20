@@ -24,6 +24,7 @@ try {
   const context = await browser.newContext();
   // Every state read uses sample data; no production actions are sent.
   await context.route("**/api/state", route => route.fulfill({ json: serializePublic(fixture, actor, fixture.now, true) }));
+  await context.route("**/api/npu-live/fleet", route => route.fulfill({ json: [] }));
   await context.route("**/api/npu-live?*", route => {
     const selectedGroup = new URL(route.request().url()).searchParams.get("group");
     return route.fulfill({ json: liveView(fixture, actor, selectedGroup, Date.now(), 1, [], []) });
@@ -176,7 +177,7 @@ try {
   await memberGroup.selectOption(groupId);
   await expect(currentUse.getByText("4 / 8", { exact: true })).toBeVisible();
   await memberGroup.selectOption(state.groups[1].id);
-  await expect(currentUse.getByText("本组当前没有生效的日常排期。")).toBeVisible();
+  await expect(currentUse.getByText("当前展示范围内暂无本组常态用机。")).toBeVisible();
   delayGroup = groupId;
   await memberGroup.selectOption(groupId);
   await expect.poll(() => typeof completeDelayedResponse).toBe("function");
@@ -210,7 +211,7 @@ try {
   await expect(currentUse.getByText("还有 1 分钟")).toHaveCount(0);
   delayGroup = "";
   completeDelayedResponse();
-  await expect(currentUse.getByText("本组当前没有生效的日常排期。")).toBeVisible();
+  await expect(currentUse.getByText("当前展示范围内暂无本组常态用机。")).toBeVisible();
   assert.deepEqual(liveErrors, []);
   liveActor = visitor;
   await livePage.reload({ waitUntil: "networkidle" });
@@ -228,6 +229,35 @@ try {
   await expect(fleet.getByText("空闲 4 / 8 · 样本不全")).toBeVisible();
   assert.deepEqual(liveErrors, []);
   await liveContext.close();
+  const demo = await browser.newPage();
+  demo.setDefaultTimeout(8000);
+  await demo.goto(base + "/demo?fleet=large");
+  const settings = demo.getByRole("button", { name: "网站设置", exact: true });
+  const overview = demo.getByRole("button", { name: "资源总览", exact: true });
+  const schedule = demo.getByRole("button", { name: "使用排期", exact: true });
+  const current = demo.getByRole("region", { name: "当前用机" });
+  const rackSettings = demo.getByRole("region", { name: "实时机柜展示" });
+  const save = rackSettings.getByRole("button", { name: "保存机柜展示" });
+  const demoFleet = demo.getByRole("region", { name: "服务器与卡状态" });
+  await settings.click();
+  await rackSettings.getByRole("checkbox", { name: /02柜/ }).uncheck();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await overview.click();
+  await expect(demoFleet).toContainText("5 柜 · 40 台");
+  await expect(demoFleet.getByRole("button", { name: /柜 02/ })).toHaveCount(0);
+  await schedule.click();
+  await demo.getByLabel("排期组筛选", { exact: true }).selectOption("g1");
+  await expect(current).toContainText("当前展示范围内暂无本组常态用机");
+  await settings.click();
+  await rackSettings.getByRole("button", { name: "全选" }).click();
+  await save.click();
+  await overview.click();
+  await expect(demoFleet).toContainText("6 柜 · 48 台");
+  await schedule.click();
+  await demo.getByLabel("排期组筛选", { exact: true }).selectOption("g1");
+  await expect(current.getByRole("button", { name: "192.0.2.23", exact: true })).toBeVisible();
+  await demo.close();
   console.log("Live access, handoff, cache countdown, clock skew, chart gap markers and visitor cabinet visibility passed.");
 } finally {
   await browser.close();

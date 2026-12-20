@@ -1,4 +1,23 @@
-import type { Actor, Resource, State } from "./types";
+import type { Actor, Resource, SiteSettings, State } from "./types";
+
+// Keep the retired 04 rack off on existing sites. New racks opt in automatically.
+export const excludedLiveRacks = (settings: SiteSettings) => settings.excludedLiveRacks ?? [4];
+
+export function liveRackNumber(resource: Resource) {
+  if (resource.zone !== "blue" || resource.deleted || !resource.ip.trim()) return null;
+  const rack = resource.rack?.trim().match(/^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜|A|B)?\s*0*([1-9]\d*)\s*柜?$/i);
+  return rack && Number.isSafeInteger(Number(rack[1])) ? Number(rack[1]) : null;
+}
+
+export function liveRackCounts(resources: Resource[]) {
+  const counts = new Map<number, number>();
+  for (const resource of resources) {
+    if (resource.hidden) continue;
+    const rack = liveRackNumber(resource);
+    if (rack !== null) counts.set(rack, (counts.get(rack) ?? 0) + 1);
+  }
+  return counts;
+}
 
 export const resourceStatusLabels: Record<Resource["status"], string> = {
   available: "可申请", maintenance: "维护中", unavailable: "不可用", fault: "故障中",

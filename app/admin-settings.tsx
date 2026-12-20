@@ -2,11 +2,48 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, Plus } from "lucide-react";
 import type { Action, PublicState } from "@/lib/types";
+import { excludedLiveRacks, liveRackCounts } from "@/lib/resource-policy";
 
-export default function AdminSettings({ state, busy, onAction }: {
+type SettingsProps = {
   state: PublicState; busy: boolean;
   onAction: (action: Action, message: string) => Promise<boolean>;
-}) {
+};
+
+function LiveRackSettings({ state, busy, onAction }: SettingsProps) {
+  const [draft, setDraft] = useState<Record<number, boolean>>({});
+  const racks = [...liveRackCounts(state.resources)].sort(([a], [b]) => a - b);
+  const excluded = excludedLiveRacks(state.settings);
+  const saved = (rack: number) => !excluded.includes(rack);
+  const selected = (rack: number) => draft[rack] ?? saved(rack);
+  const visible = racks.filter(([rack]) => selected(rack));
+  const changes = racks.filter(([rack]) => selected(rack) !== saved(rack))
+    .map(([rack]) => ({ rack, visible: selected(rack) }));
+  return <section className="panel" aria-label="实时机柜展示">
+    <div className="section-heading"><div><h2>实时机柜展示</h2>
+      <p>仅影响「服务器与卡状态」和「当前用机」。新增蓝区机柜默认展示。</p>
+    </div></div>
+    <form className="settings-form" onSubmit={async e => {
+      e.preventDefault();
+      if (changes.length && await onAction({ type: "site.liveRacks", changes }, "机柜展示已保存")) setDraft({});
+    }}>
+      <div className="live-rack-toolbar">
+        <strong>已选 {visible.length} / {racks.length} 柜 · {visible.reduce((sum, [, count]) => sum + count, 0)} 台</strong>
+        <button type="button" className="text-button" disabled={busy || visible.length === racks.length}
+          onClick={() => setDraft(Object.fromEntries(racks.map(([rack]) => [rack, true])))}>全选</button>
+      </div>
+      <div className="live-rack-options">
+        {racks.map(([rack, count]) => <label key={rack}>
+          <input type="checkbox" checked={selected(rack)} disabled={busy}
+            onChange={e => setDraft({ ...draft, [rack]: e.target.checked })} />
+          {String(rack).padStart(2, "0")}柜 <span>{count} 台</span>
+        </label>)}
+      </div>
+      <div className="settings-submit"><button className="button primary" disabled={busy || !changes.length}>保存机柜展示</button></div>
+    </form>
+  </section>;
+}
+
+export default function AdminSettings({ state, busy, onAction }: SettingsProps) {
   const [draft, setDraft] = useState(state.settings);
   const [dirty, setDirty] = useState(false);
   const [confirm, setConfirm] = useState("");
@@ -18,13 +55,14 @@ export default function AdminSettings({ state, busy, onAction }: {
       <div className="section-heading"><div><h2>公告与作者签名</h2><p>保存后向所有访客展示；清空内容可显示默认占位文字。</p></div></div>
       <form className="settings-form" onSubmit={async e => {
         e.preventDefault();
-        if (await onAction({ type: "site.settings", ...draft }, "公告与作者签名已保存")) setDirty(false);
+        if (await onAction({ type: "site.settings", announcement: draft.announcement, authorSignature: draft.authorSignature }, "公告与作者签名已保存")) setDirty(false);
       }}>
         <label className="field"><span>公告内容</span><textarea aria-label="公告内容" rows={5} maxLength={4000} value={draft.announcement} onChange={e => { setDraft({ ...draft, announcement: e.target.value }); setDirty(true); }} placeholder="请输入通知、维护安排或资源使用说明" /></label>
         <label className="field"><span>作者签名</span><textarea aria-label="作者签名" rows={2} maxLength={200} value={draft.authorSignature} onChange={e => { setDraft({ ...draft, authorSignature: e.target.value }); setDirty(true); }} placeholder="作者姓名、团队或联系说明" /></label>
         <div className="settings-submit"><button className="button primary" disabled={busy || !dirty}>保存公告与签名</button></div>
       </form>
     </section>
+    <LiveRackSettings state={state} busy={busy} onAction={onAction} />
     <section className="panel">
       <div className="section-heading"><div><h2><ShieldCheck size={18} />管理员管理</h2><p>现有管理员可邀请或授权新管理员，权限覆盖资源、审批及网站设置。</p></div></div>
       <form className="settings-form admin-invite-form" onSubmit={async e => {

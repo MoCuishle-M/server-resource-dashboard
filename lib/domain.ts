@@ -11,7 +11,7 @@ import type {
 import { lingshuStatusLabels, platformGroup, PLATFORM_GROUP_ID, resourceLingshuStatus } from "./lingshu";
 import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
-import { resourceStatusLabels, visibleResourceState } from "./resource-policy";
+import { excludedLiveRacks, liveRackCounts, resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
 import { protectedRange, reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
@@ -475,6 +475,28 @@ export function mutate(
       const urgent = priorityReplacements.filter(change => change.priority === "urgent").length;
       const replaced = priorityReplacements.length ? `，已确认替换高优 ${priorityReplacements.length - urgent} 段、紧急 ${urgent} 段` : "";
       audit("批量换机", "booking", [...affectedBookingIds].join(","), `调整 ${moves.length} 条排期的机器${impact}${replaced}`, before, after);
+      break;
+    }
+    case "site.liveRacks": {
+      needAdmin();
+      const counts = liveRackCounts(s.resources);
+      const changes = action.changes;
+      if (!Array.isArray(changes) || !changes.length || changes.length > counts.size) fail("请选择要调整的机柜");
+      const before = excludedLiveRacks(s.settings);
+      const excluded = new Set(before);
+      const changed = new Set<number>();
+      for (const change of changes) {
+        if (!counts.has(change?.rack) || typeof change.visible !== "boolean" || changed.has(change.rack))
+          fail("机柜选择无效，请刷新后重试");
+        changed.add(change.rack);
+        if (change.visible) excluded.delete(change.rack);
+        else excluded.add(change.rack);
+      }
+      const after = [...excluded].sort((a, b) => a - b);
+      s.settings.excludedLiveRacks = after;
+      audit("修改实时机柜展示", "settings", "main",
+        changes.map(({ rack, visible }) => (visible ? "展示" : "隐藏") + String(rack).padStart(2, "0") + "柜").join("、"),
+        { excludedLiveRacks: before }, { excludedLiveRacks: after });
       break;
     }
     case "site.settings": {
@@ -1246,6 +1268,7 @@ export function serializePublic(
   const originalPlans = new Map(s.weeklyPlans.map(plan => [plan.id, plan]));
   const isDedicated = dedicatedBooking(s.requests);
   s = visibleResourceState(s, actor);
+  const visibleRacks = actor.role !== "admin" && s.settings.excludedLiveRacks ? liveRackCounts(s.resources) : null;
   return {
     ...s,
     ...weekly,
@@ -1256,7 +1279,10 @@ export function serializePublic(
     groups: currentGroupContacts(s),
     bookings: s.bookings.map(booking => booking.priority === "normal" && isDedicated(booking)
       ? { ...booking, dedicated: true as const } : booking),
-    settings: actor.role === "admin" ? s.settings : { announcement: s.settings.announcement, authorSignature: s.settings.authorSignature },
+    settings: actor.role === "admin" ? s.settings : {
+      announcement: s.settings.announcement, authorSignature: s.settings.authorSignature,
+      ...(visibleRacks && { excludedLiveRacks: excludedLiveRacks(s.settings).filter(rack => visibleRacks.has(rack)) }),
+    },
     invitations: actor.role === "admin" ? s.invitations : [],
     accounts:
       actor.role === "admin"

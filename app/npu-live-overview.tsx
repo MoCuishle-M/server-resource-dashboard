@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { liveLocation, liveView, readLiveCards, type CardState, type FleetSnapshot, type LiveView, type liveHistory } from "@/lib/npu-live";
 import { minuteMs, type NpuDay, type NpuLatest } from "@/lib/npu-usage";
-import { canViewNpuFleet, canViewNpuUsage, resourceStatusLabels } from "@/lib/resource-policy";
+import { canViewNpuFleet, canViewNpuUsage, excludedLiveRacks, resourceStatusLabels } from "@/lib/resource-policy";
 import type { PublicState, Resource } from "@/lib/types";
 import "./npu-live.css";
 
@@ -163,7 +163,8 @@ export default function NpuLiveOverview({state, demo, groupId, onDetail}: {
   const cacheAge = cached ? performance.now() - cached.receivedAt : 0;
   const view = cached && cacheAge < minuteMs ? cached.view : null;
   const now = cached ? cached.serverTimeAtReceipt + cacheAge : 0;
-  const rows = view?.machines.filter(row => row.until > now) ?? [];
+  const excluded = excludedLiveRacks(state.settings);
+  const rows = view?.machines.filter(row => row.until > now && !excluded.includes(row.rack)) ?? [];
   const nextChange = Math.min(minuteMs - cacheAge, ...rows.map(row => (row.until - now) % minuteMs || minuteMs));
   useEffect(() => {
     if (!view) return;
@@ -188,7 +189,7 @@ export default function NpuLiveOverview({state, demo, groupId, onDetail}: {
           <div><dt>空闲卡</dt><dd>{reportCounts ? <>{rows.reduce((n,r)=>n+(r.idle??0),0)}<small>张</small></> : "—"}</dd></div>
           <div><dt>异常卡</dt><dd>{reportCounts ? <>{rows.reduce((n,r)=>n+r.faults,0)}<small>张</small></> : "—"}</dd></div>
         </dl>
-        {!rows.length?<p className="npu-live-muted">本组当前没有生效的日常排期。</p>:
+        {!rows.length?<p className="npu-live-muted">当前展示范围内暂无本组常态用机。</p>:
           <div className="npu-live-scroll"><table>
             <thead><tr><th scope="col">机器</th><th scope="col">可用状态</th><th scope="col">空闲卡</th><th scope="col">本组可用至</th>{showUsage && <th scope="col">近 1 小时卡占用</th>}<th scope="col">样本时间</th></tr></thead>
             <tbody>{rows.map(r=><tr key={r.id}>
@@ -276,8 +277,8 @@ export function NpuFleetOverview({state, demo, onDetail}: {
   const racks = new Map<number, (Resource & {slot: number | null})[]>();
   for (const original of state.resources) {
     const resource = demoNodes?.get(original.id) ?? original;
-    const location = liveLocation(resource, !demo);
-    if (!location || resource.deleted || resource.hidden || !resource.ip.trim()) continue;
+    const location = liveLocation(resource, state.settings, state.actor);
+    if (!location) continue;
     const {rack, slot} = location;
     const items = racks.get(rack) ?? [];
     items.push({...resource, slot});
@@ -291,7 +292,7 @@ export function NpuFleetOverview({state, demo, onDetail}: {
     <div className="npu-fleet-body">
       {error ? <p role="alert">暂时无法读取卡状态，稍后自动重试。</p>
         : !data ? <p role="status">正在读取卡状态…</p>
-        : !racks.size ? <p>暂无监控机柜台账。</p>
+        : !racks.size ? <p>暂无展示的机柜。</p>
         : [...racks].sort(([a], [b]) => a-b).map(([rack, items]) => {
           const expanded = expandedRack === rack;
           const panelId = `npu-fleet-rack-${rack}`;
