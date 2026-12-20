@@ -4,6 +4,7 @@ import { Check, LockKeyhole, Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
+import { rackEnabled } from "@/lib/resource-policy";
 import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf } from "@/lib/weekly-meeting";
 import { intakePoolOf } from "@/lib/weekly-intake";
 import { inferredWeeklyCards, rackKey, weeklyPools } from "@/lib/weekly-excel-plan";
@@ -96,7 +97,7 @@ export function Setup({
   const prev = editing ?? history[0];
   const priorBlue = editing ?? history.find(p => p.resourceIds?.length);
   const [editRevision] = useState(s.revision);
-  const pool = s.resources.filter(blueA5);
+  const pool = s.resources.filter(r => blueA5(r) && rackEnabled(r, s.settings));
   const greenOptions = s.resources.flatMap(r => {
     const poolId = intakePoolOf(r);
     return poolId && poolId !== "blue-a5" && r.status === "available" ? [{ r, poolId }] : [];
@@ -120,11 +121,11 @@ export function Setup({
   const [date, setDate] = useState(week);
   const existing = !plan && s.weeklyPlans.find((p) => p.weekStart === date);
   const canOpen = existing && isCoordinatingWeek(existing, s.now);
-  const [selected, setSelected] = useState(
-    racks.filter((id) =>
-      !inheritedIds ? ["02", "09", "11", "12"].includes(id) : pool.some((r) => rackOf(r) === id && inheritedIds.includes(r.id)),
-    ),
-  );
+  // Preserve individual choices within a cabinet. Only new weeks start with
+  // newly available cabinets enabled. Cabinet 01 is managed separately.
+  const inheritedRacks = new Set(pool.filter(r => inheritedIds?.includes(r.id)).map(rackOf));
+  const defaultOn = (id: string) => !editing && !legacy && id !== "01" && !inheritedRacks.has(id);
+  const [selected, setSelected] = useState(racks.filter(id => inheritedRacks.has(id) || defaultOn(id)));
   const [reserved, setReserved] = useState(
     inheritedReserved.filter((id) => selected.includes(id)),
   );
@@ -134,7 +135,8 @@ export function Setup({
       .map((g) => g.id),
   );
   const resources = pool.filter((r) => selected.includes(rackOf(r)));
-  const [checked, setChecked] = useState(inheritedIds ?? pool.filter((r) => r.status === "available").map((r) => r.id));
+  const [checked, setChecked] = useState(pool.filter(r => inheritedIds?.includes(r.id) ||
+    (defaultOn(rackOf(r)) && r.status === "available")).map(r => r.id));
   const routineIds = resources.filter((r) => checked.includes(r.id) && r.status === "available").map((r) => r.id);
   const range = plan?.v2 ? { startAt: plan.v2.startAt, endAt: plan.endAt! } : date && meetingBounds(date);
   const dateField = (

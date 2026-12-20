@@ -83,7 +83,8 @@ test("registered replacements are pending, and hidden or deleted hosts count onl
   const deleted: Resource = { ...resource, id: "deleted", name: "柜04-CPU2", deleted: true };
   const pending: Resource = { ...resource, id: "pending", name: "柜09-CPU1" };
   const green: Resource = { ...resource, id: "green", zone: "green" };
-  const state = { resources: [resource, retired, deleted, pending, green], groups, bookings: [] };
+  const state = { resources: [resource, retired, deleted, pending, green], groups, bookings: [],
+    settings: { announcement:"", authorSignature:"", excludedBlueRacks: [] } };
   const latest = [resource, retired, deleted].map(host => ({
     resourceId: host.id, expected: 8, snapshot: { at: now, cards: [] },
   }));
@@ -102,6 +103,26 @@ test("registered replacements are pending, and hidden or deleted hosts count onl
     assert.equal(old?.observed, 8);
     assert.equal(old?.expected, 1440 * 8);
     assert.equal(old?.snapshot, null);
+  }
+});
+
+test("rack filters apply before usage aggregation and leave the samples intact", () => {
+  const hosts = [{...resource,rack:"13柜"}, {...resource,id:"r2",rack:"计算柜14"}, {...resource,id:"r3",rack:"13"}];
+  const days: NpuDay[] = hosts.slice(0,2).map(r => ({resourceId:r.id,day,expected:8,samples:{540:[8,4,8,240]}}));
+  const bookings = hosts.slice(0,2).map(r => ({...booking(r.id,"a",540,541),resourceId:r.id}));
+  const run = (excludedBlueRacks: number[], scope?: "exclusive"|"shared-workday"|"shared-all") =>
+    analyzeUsage({resources:hosts,bookings,groups,settings:{announcement:"",authorSignature:"",excludedBlueRacks}},
+      days,[],usageRange(day,day,now),"a",resource.id,undefined,
+      scope && {scope,routineBookingIds:new Set(scope === "exclusive" ? [] : bookings.map(b=>b.id))});
+  for (const scope of [undefined,"exclusive","shared-workday","shared-all"] as const) {
+    const data = run([13],scope);
+    assert.deepEqual(data.machines.map(r=>r.id),["r2"]);
+    assert.deepEqual(data.pendingMachines,[]);
+    assert.deepEqual(data.machineTrend,[]);
+    assert.deepEqual(data.groupHeatmap.map(r=>r.id),["r2"]);
+    assert.equal(data.fleet.observed,8);
+    assert.equal(data.groups[0].observed,8);
+    assert.equal(run([],scope).fleet.observed,16);
   }
 });
 

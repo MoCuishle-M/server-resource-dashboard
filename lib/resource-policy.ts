@@ -1,19 +1,37 @@
 import type { Actor, Resource, SiteSettings, State } from "./types";
 
 // Keep the retired 04 rack off on existing sites. New racks opt in automatically.
-export const excludedLiveRacks = (settings: SiteSettings) => settings.excludedLiveRacks ?? [4];
+export const excludedBlueRacks = (settings?: SiteSettings) => settings?.excludedBlueRacks ?? [4];
 
-export function liveRackNumber(resource: Resource) {
-  if (resource.zone !== "blue" || resource.deleted || !resource.ip.trim()) return null;
-  const rack = resource.rack?.trim().match(/^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜|A|B)?\s*0*([1-9]\d*)\s*柜?$/i);
+export function blueRackNumber(resource: Pick<Resource, "zone" | "name" | "rack">) {
+  if (resource.zone !== "blue" && (resource.zone || !resource.name.trim().startsWith("蓝区"))) return null;
+  // Older records only have the cabinet in the server name. An explicit rack always wins.
+  const rack = resource.rack?.trim()
+    ? resource.rack.trim().match(/^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜|A|B)?\s*0*([1-9]\d*)\s*柜?$/i)
+    : resource.name.trim().match(/^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜)\s*0*([1-9]\d*)(?!\d)/);
   return rack && Number.isSafeInteger(Number(rack[1])) ? Number(rack[1]) : null;
 }
 
-export function liveRackCounts(resources: Resource[]) {
+export function rackEnabled(resource: Resource, settings?: SiteSettings) {
+  const rack = blueRackNumber(resource);
+  return rack === null || !excludedBlueRacks(settings).includes(rack);
+}
+
+export function excludedResourceIds(s: Pick<State, "resources" | "settings">) {
+  return new Set(s.resources.filter(r => !rackEnabled(r, s.settings)).map(r => r.id));
+}
+
+// Legacy import and allocation code already treats hidden resources as unavailable.
+// Keep the records for historical lookups without writing this flag to inventory.
+export function legacyPlanningResources(s: State) {
+  return s.resources.map(r => rackEnabled(r, s.settings) ? r : { ...r, hidden: true });
+}
+
+export function blueRackCounts(resources: Resource[]) {
   const counts = new Map<number, number>();
   for (const resource of resources) {
-    if (resource.hidden) continue;
-    const rack = liveRackNumber(resource);
+    if (resource.hidden || resource.deleted) continue;
+    const rack = blueRackNumber(resource);
     if (rack !== null) counts.set(rack, (counts.get(rack) ?? 0) + 1);
   }
   return counts;

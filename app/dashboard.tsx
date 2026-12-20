@@ -59,7 +59,7 @@ import {
   timeRange,
   serializePublic,
 } from "@/lib/domain";
-import { canViewNpuUsage, resourceStatusLabels } from "@/lib/resource-policy";
+import { canViewNpuUsage, excludedResourceIds, legacyPlanningResources, resourceStatusLabels } from "@/lib/resource-policy";
 import { demoState, demoAdmin, demoContact } from "@/lib/demo";
 import ScheduleTimeline from "./schedule-timeline";
 import NpuLiveOverview, { NpuFleetOverview } from "./npu-live-overview";
@@ -367,7 +367,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   const [priorityResourceId, setPriorityResourceId] = useState<string | undefined>();
   useEffect(() => {
     if (!s || s.actor.role === "admin") return;
-    if (stateFilter === "hidden") setStateFilter("");
+    if (stateFilter === "hidden" || stateFilter === "excluded") setStateFilter("");
     if (detail && !s.resources.some(r => r.id === detail.id)) setDetail(null);
     if (review && !s.requests.some(r => r.id === review.id)) setReview(null);
     if (partialRequest && !s.requests.some(r => r.id === partialRequest.id)) setPartialRequest(null);
@@ -493,8 +493,11 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   useEffect(() => {
     if (!loading && selectedView !== view) setView(view);
   }, [loading, selectedView, view]);
-  const resources = s?.resources.filter((r) => !r.deleted) ?? [],
-    current = s ? activeBookings(s, clock) : [];
+  const excluded = useMemo(() => s ? excludedResourceIds(s) : new Set<string>(), [s]);
+  const inventory = s?.resources.filter(r => !r.deleted) ?? [];
+  const resources = inventory.filter(r => !excluded.has(r.id));
+  const current = s ? activeBookings(s, clock) : [];
+  const legacyState = useMemo(() => s && excluded.size ? { ...s, resources: legacyPlanningResources(s) } : s, [s, excluded]);
   const used = new Set(current.map((b) => b.resourceId));
   const available = resources.filter(
     (r) => r.status === "available" && !used.has(r.id) && !currentTimeBlock(r, clock),
@@ -526,7 +529,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   }
   const canExtend = (r: UsageRequest) => canApply && (admin || actor.groupId === r.groupId)
     && r.status === "approved" && r.endAt > clock && (admin || !r.pendingExtension)
-    && extensionResourceIds(r, s?.bookings ?? [], clock, false, s?.resources).length > 0;
+    && extensionResourceIds(r, s?.bookings ?? [], clock, false, resources).length > 0;
   const canChangePriority = (r: UsageRequest) => admin && r.endAt > clock && !r.pendingExtension &&
     (r.status === "pending" || (r.status === "approved" && remainingBookings(r).length > 0));
   function openPriority(r: UsageRequest, resourceId?: string) {
@@ -547,14 +550,15 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     setPartialResourceId(resourceId);
     setPartialRequest(r);
   }
-  const types = [...new Set(resources.map((r) => r.type))];
+  const catalog = admin && stateFilter === "excluded" ? inventory.filter(r => excluded.has(r.id)) : resources;
+  const types = [...new Set(catalog.map((r) => r.type))];
   const matchesSearch = resourceSearch(search);
-  const filtered = resources.filter(
+  const filtered = catalog.filter(
     (r) =>
       matchesSearch(r) &&
       (typeFilter === null || typeFilter.includes(r.type)) &&
       (!modeFilter || r.accessMode === modeFilter) &&
-      (!stateFilter ||
+      (!stateFilter || stateFilter === "excluded" ||
         (stateFilter === "used"
           ? used.has(r.id)
           : stateFilter === "free"
@@ -775,6 +779,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                       <strong>{r.name}</strong>
                       <small className="mono">{r.ip}</small>
                       {r.hidden && <small className="orange-text">已隐藏 · 仅管理员可见</small>}
+                      {excluded.has(r.id) && <small className="orange-text">机柜未启用</small>}
                     </span>
                   </button>
                 </td>
@@ -1147,12 +1152,12 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 )}
                 {view === "weekly" && canApply && weeklyView === "legacy" && <>
                   <button className="button" disabled={weeklyDirty} onClick={() => setWeeklyView("meeting")}>返回每周需求与排期</button>
-                  <WeeklyPlanning state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} historyOnly {...weeklyContext}
+                  <WeeklyPlanning state={legacyState!} busy={busy} onAction={run} onDirty={setWeeklyDirty} historyOnly {...weeklyContext}
                     onSelect={(planId, section) => setWeeklyContext({ planId, section })}
                     onOpenAllocation={(planId, section) => { setWeeklyContext({ planId, section }); setWeeklyView("legacy-allocation"); }} />
                 </>}
                 {view === "weekly" && canApply && weeklyView === "legacy-allocation" && (
-                  <WeeklyAllocation state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} {...weeklyContext}
+                  <WeeklyAllocation state={legacyState!} busy={busy} onAction={run} onDirty={setWeeklyDirty} {...weeklyContext}
                     onSelect={(planId, section) => setWeeklyContext({ planId, section })}
                     onBack={(planId, section) => {
                       if (weeklyDirty && !window.confirm("返回周计划将放弃尚未保存的表格修改，是否继续？")) return;
@@ -1372,6 +1377,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                         <option value="fault">故障中</option>
                         <option value="emergency">紧急占用</option><option value="upgrade">正在升级</option>
                         {admin && <option value="hidden">已隐藏（仅管理员可见）</option>}
+                        {admin && <option value="excluded">未启用机柜</option>}
                         {Object.entries(lingshuStatusLabels).map(([value, label]) => <option key={value} value={`lingshu:${value}`}>{label}</option>)}
                       </select>
                     </div>
@@ -1385,6 +1391,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                         </span>
                         <button
                           className="text-button"
+                          disabled={selected.some(id => excluded.has(id))}
                           onClick={() => openRequest(selected)}
                         >
                           申请所选资源
@@ -1392,7 +1399,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                         <button
                           className="text-button"
                           onClick={() => {
-                            const rows = resources.filter((r) =>
+                            const rows = inventory.filter((r) =>
                               selected.includes(r.id),
                             );
                             const values: Record<string, string> = {
@@ -1448,11 +1455,11 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                     <ListPagination pagination={resourcePagination} label="资源清单" bottom />
                   </section>
                 )}
-                {view === "schedule" && admin && scheduleImport && <ScheduleWorkbookImport s={s} busy={busy} run={run} close={() => setScheduleImport(false)} />}
+                {view === "schedule" && admin && scheduleImport && <ScheduleWorkbookImport s={legacyState!} busy={busy} run={run} close={() => setScheduleImport(false)} />}
                 {view === "schedule" && (
                   <ScheduleTimeline
                     resources={resources}
-                    bookings={s.bookings}
+                    bookings={s.bookings.filter(b => !excluded.has(b.resourceId))}
                     groups={s.groups}
                     rememberGroup={visitor}
                     weeklyPlans={s.weeklyPlans}
@@ -2289,7 +2296,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 </thead>
                 <tbody>
                   {selected.map((id, index) => {
-                    const r = resources.find((r) => r.id === id);
+                    const r = inventory.find((r) => r.id === id);
                     return r ? (
                       <tr key={id}>
                         <td>{r.name}</td>
@@ -2897,7 +2904,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
             <div className="chips">
               {review.resourceIds.map((id) => (
                 <span key={id}>
-                  {resourceName(id)} ·{" "}
+                  {resourceName(id)}{excluded.has(id) && "（机柜未启用）"} ·{" "}
                   {resourceSharingMode(
                     s?.resources.find((r) => r.id === id),
                   ) === "shared"
@@ -3071,7 +3078,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
       </Modal>}
       {extendRequest && canApply && s && <Modal title="延长服务器使用时间" sub={`${extendRequest.purpose} · ${groupName(extendRequest.groupId)} · 北京时间 UTC+8`} onClose={() => setExtendRequest(null)}>
         <RequestExtensionForm request={s.requests.find(r => r.id === extendRequest.id) ?? extendRequest} resources={s.resources}
-          resourceIds={extensionResourceIds(s.requests.find(r => r.id === extendRequest.id) ?? extendRequest, s.bookings, clock, false, s.resources)} admin={admin} busy={busy}
+          resourceIds={extensionResourceIds(s.requests.find(r => r.id === extendRequest.id) ?? extendRequest, s.bookings, clock, false, resources)} admin={admin} busy={busy}
           onClose={() => setExtendRequest(null)} onConfirm={async value => {
             if (await run({ type: "request.extend", id: extendRequest.id, ...value }, admin ? "使用时间已延长，排期已同步" : "续期申请已提交，等待管理员审批")) {
               setExtendRequest(null); navigate("requests"); setRequestFilter("all");
@@ -3414,7 +3421,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
             {admin && !detail.deleted && <button className="button small" onClick={() => openTimeBlock([detail.id])}>新增时段标记</button>}
             {admin && <button className="button danger small" onClick={() => openFault(detail)}>{detail.status === "fault" ? "更新故障说明" : "标记故障"}</button>}
             {admin && detail.status === "fault" && <button className="button small" disabled={busy} onClick={async () => { if (await run({ type: "resource.recover", id: detail.id }, "服务器已恢复可申请，原预约保留")) setDetail(null); }}>恢复可申请</button>}
-            {!detail.deleted && detail.status === "available" && (
+            {!detail.deleted && !excluded.has(detail.id) && detail.status === "available" && (
               <button
                 className="button primary small"
                 onClick={() => {

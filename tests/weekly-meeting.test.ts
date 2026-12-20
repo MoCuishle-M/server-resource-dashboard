@@ -53,6 +53,34 @@ const reassign = (s: State, requestId: string, groupId: string) =>
     now,
   );
 
+test("site scope constrains weekly capacity, manual choices, publication and published machine-hours", () => {
+  const s = meetingDemo(now);
+  const toggle = (state: State, rack: number, visible: boolean) =>
+    mutate(state,demoAdmin,{type:"site.blueRacks",changes:[{rack,visible}]},now);
+  const limited = toggle(s,2,false);
+  const dayPlan = meetingRoutine(limited,current(limited),now);
+  assert.equal(dayPlan.flex.length,16);
+  assert.equal(dayPlan.protectedPool.length,8);
+  assert.ok(dayPlan.flex.every(r => r.rack !== "计算柜02"));
+  assert.equal(preview(limited).slots[0].capacity,16);
+  assert.throws(() => act(limited,"config",{resourceIds:current(s).resourceIds,
+    groups:ws(s).participantGroupIds,reservedRacks:["12"]}),/有效的蓝区/);
+  const unreserved = toggle(limited,12,false);
+  assert.equal(meetingRoutine(unreserved,current(unreserved),now).noGuarantee,false);
+  const [id,ids] = [...preview(limited).assignments][0];
+  assert.ok(ids.length && ids.every(x => !x.startsWith("server-02-")));
+  const committed = publish(limited,[id]);
+  const before = preview(committed);
+  const rack = Number(ids[0].split("-")[1]);
+  const reduced = toggle(committed,rack,false);
+  const after = preview(reduced);
+  assert.ok(after.outsideScope.has(id));
+  const published = (data: typeof before) => [...data.totals.values()].reduce((sum,g) => sum + g.published,0);
+  assert.ok(published(after) < published(before));
+  assert.deepEqual(reduced.bookings,committed.bookings);
+  assert.equal(published(preview(toggle(reduced,rack,true))),published(before));
+});
+
 function emptyExcelWeek() {
   const s = meetingDemo(now);
   s.weeklyPlans = [];

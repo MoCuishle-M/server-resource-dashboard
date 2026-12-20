@@ -236,8 +236,8 @@ try {
   const overview = demo.getByRole("button", { name: "资源总览", exact: true });
   const schedule = demo.getByRole("button", { name: "使用排期", exact: true });
   const current = demo.getByRole("region", { name: "当前用机" });
-  const rackSettings = demo.getByRole("region", { name: "实时机柜展示" });
-  const save = rackSettings.getByRole("button", { name: "保存机柜展示" });
+  const rackSettings = demo.getByRole("region", { name: "蓝区机柜范围" });
+  const save = rackSettings.getByRole("button", { name: "保存机柜范围" });
   const demoFleet = demo.getByRole("region", { name: "服务器与卡状态" });
   await settings.click();
   await rackSettings.getByRole("checkbox", { name: /02柜/ }).uncheck();
@@ -245,6 +245,11 @@ try {
   await expect(save).toBeDisabled();
   await overview.click();
   await expect(demoFleet).toContainText("5 柜 · 40 台");
+  await expect(demo.locator(".kpi-grid .kpi").first().locator("strong")).toContainText("52");
+  const analysis = demo.getByRole("button", {name:"NPU 使用分析",exact:true});
+  await analysis.click();
+  await expect(demo.locator(".npu-kpis strong").first()).toHaveText("38");
+  await overview.click();
   await expect(demoFleet.getByRole("button", { name: /柜 02/ })).toHaveCount(0);
   await schedule.click();
   await demo.getByLabel("排期组筛选", { exact: true }).selectOption("g1");
@@ -254,9 +259,21 @@ try {
   await save.click();
   await overview.click();
   await expect(demoFleet).toContainText("6 柜 · 48 台");
+  await analysis.click();
+  await expect(demo.locator(".npu-kpis strong").first()).toHaveText("41");
   await schedule.click();
   await demo.getByLabel("排期组筛选", { exact: true }).selectOption("g1");
   await expect(current.getByRole("button", { name: "192.0.2.23", exact: true })).toBeVisible();
+  await demo.goto(base + "/demo?meeting");
+  await expect(demo.locator(".wm-routine")).toBeVisible();
+  await settings.click();
+  await rackSettings.getByRole("checkbox", { name: /09柜/ }).uncheck();
+  await save.click();
+  await demo.getByRole("button", { name: "每周需求与排期", exact:true }).click();
+  await expect(demo.locator(".wm-board-head")).toContainText("/ 16 台");
+  await demo.getByRole("button",{name:"分配范围",exact:true}).click();
+  await expect(demo.getByLabel("柜 02 用途")).toBeVisible();
+  await expect(demo.getByLabel("柜 09 用途")).toHaveCount(0);
   await demo.close();
   console.log("Live access, handoff, cache countdown, clock skew, chart gap markers and visitor cabinet visibility passed.");
 } finally {

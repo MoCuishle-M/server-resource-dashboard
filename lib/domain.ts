@@ -11,7 +11,7 @@ import type {
 import { lingshuStatusLabels, platformGroup, PLATFORM_GROUP_ID, resourceLingshuStatus } from "./lingshu";
 import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
-import { excludedLiveRacks, liveRackCounts, resourceStatusLabels, visibleResourceState } from "./resource-policy";
+import { excludedBlueRacks, blueRackCounts, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
 import { protectedRange, reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
@@ -70,8 +70,12 @@ export function overlaps(
   );
 }
 export function activeBookings(s: State, now: string) {
+  const excluded = excludedResourceIds(s);
+  return effectiveBookings(s, now, id => !excluded.has(id));
+}
+function effectiveBookings(s: State, now: string, include: (id: string) => boolean) {
   const resources = new Map(s.resources.map(r => [r.id, r]));
-  const current = s.bookings.filter(b => b.status === "scheduled" && b.startAt <= now && b.endAt > now
+  const current = s.bookings.filter(b => include(b.resourceId) && b.status === "scheduled" && b.startAt <= now && b.endAt > now
     && !currentTimeBlock(resources.get(b.resourceId), now));
   const byResource = new Map<string, Booking[]>();
   for (const b of current) {
@@ -102,9 +106,8 @@ export function currentResourceUsage(
   resourceId: string,
   now: string,
 ) {
-  const bookings = activeBookings(s, now).filter(
-    (b) => b.resourceId === resourceId,
-  );
+  // Inventory must still show live reservations when an admin inspects a disabled rack.
+  const bookings = effectiveBookings(s, now, id => id === resourceId);
   return {
     bookings,
     groupIds: [...new Set(bookings.map((b) => b.groupId))],
@@ -115,6 +118,7 @@ export function currentResourceUsage(
   };
 }
 export function groupUsage(s: State, groupId: string, now: string) {
+  const excluded = excludedResourceIds(s);
   const count = new Set(
     activeBookings(s, now)
       .filter((b) => b.groupId === groupId)
@@ -123,7 +127,7 @@ export function groupUsage(s: State, groupId: string, now: string) {
   const byResource = new Map<string, { start: number; end: number }[]>();
   for (const b of s.bookings) {
     if (
-      b.groupId !== groupId ||
+      excluded.has(b.resourceId) || b.groupId !== groupId ||
       !["scheduled", "released"].includes(b.status) ||
       b.startAt >= now
     )
@@ -275,6 +279,7 @@ export function mutate(
       fail("部分服务器的末段预约已取消或被抢占，请重新提交续期申请", 409);
     for (const id of resourceIds) {
       const resource = s.resources.find(x => x.id === id && !x.deleted);
+      if (resource && !rackEnabled(resource, s.settings)) fail("续期包含未启用的机柜，请重新申请", 409);
       if (!resource || resource.status !== "available") fail("部分服务器故障、维护中、不可用或已删除，无法续期", 409);
       validateTimeBlocks(resource, { startAt, endAt });
       if (s.bookings.some(b => b.resourceId === id && b.requestId !== r.id
@@ -441,11 +446,21 @@ export function mutate(
       fail("服务器名称重复");
   }
   if (action.type.startsWith("weekly.")) {
+    const inventory = s.resources;
+    const legacy = !action.type.startsWith("weekly.meeting.");
+    if (legacy) s.resources = legacyPlanningResources(s);
     if (action.type.startsWith("weekly.v3.")) applyWeeklyExcelAction(s, actor, action, now, { fail, audit });
     else if (action.type !== "weekly.meeting.start" && action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("该周的排期方式已更新，请重新打开计划", 409);
     else if (action.type.startsWith("weekly.v2.")) applyWorkspaceAction(s, actor, action, now, { fail, audit });
     else if (action.type.startsWith("weekly.table.")) applyWeeklyTableAction(s, actor, action, now, { fail, audit });
     else applyWeeklyAction(s, actor, action, now, { fail, audit });
+    if (legacy) {
+      s.resources = inventory;
+      const excluded = excludedResourceIds(s);
+      const outside = (state: State) => state.bookings.filter(b => excluded.has(b.resourceId));
+      if (excluded.size && JSON.stringify(outside(original)) !== JSON.stringify(outside(s)))
+        fail("排期涉及未启用的机柜，请先调整分配范围", 409);
+    }
     s.revision++;
     return s;
   }
@@ -459,6 +474,8 @@ export function mutate(
         bookingId: text(move?.bookingId, "排期", 100),
         resourceId: text(move?.resourceId, "目标机器", 100),
       }));
+      const excluded = excludedResourceIds(s);
+      if (moves.some(m => excluded.has(m.resourceId))) fail("目标机柜未启用，请重新选择", 409);
       const result = previewScheduleMoves(s, moves, now, actor);
       if (result.error) fail(result.error.message, result.error.status);
       const { conflicts, bookings, requests, weeklyPlans, affectedBookingIds, routineChanges, priorityReplacements } = result.schedule;
@@ -477,12 +494,12 @@ export function mutate(
       audit("批量换机", "booking", [...affectedBookingIds].join(","), `调整 ${moves.length} 条排期的机器${impact}${replaced}`, before, after);
       break;
     }
-    case "site.liveRacks": {
+    case "site.blueRacks": {
       needAdmin();
-      const counts = liveRackCounts(s.resources);
+      const counts = blueRackCounts(s.resources);
       const changes = action.changes;
       if (!Array.isArray(changes) || !changes.length || changes.length > counts.size) fail("请选择要调整的机柜");
-      const before = excludedLiveRacks(s.settings);
+      const before = excludedBlueRacks(s.settings);
       const excluded = new Set(before);
       const changed = new Set<number>();
       for (const change of changes) {
@@ -493,10 +510,10 @@ export function mutate(
         else excluded.add(change.rack);
       }
       const after = [...excluded].sort((a, b) => a - b);
-      s.settings.excludedLiveRacks = after;
-      audit("修改实时机柜展示", "settings", "main",
-        changes.map(({ rack, visible }) => (visible ? "展示" : "隐藏") + String(rack).padStart(2, "0") + "柜").join("、"),
-        { excludedLiveRacks: before }, { excludedLiveRacks: after });
+      s.settings.excludedBlueRacks = after;
+      audit("修改蓝区机柜范围", "settings", "main",
+        changes.map(({ rack, visible }) => (visible ? "启用" : "停用") + String(rack).padStart(2, "0") + "柜").join("、"),
+        { excludedBlueRacks: before }, { excludedBlueRacks: after });
       break;
     }
     case "site.settings": {
@@ -881,6 +898,7 @@ export function mutate(
       for (const id of resourceIds) {
         const r = s.resources.find((r) => r.id === id && !r.deleted);
         if (!r || (r.hidden && !admin)) fail("部分服务器不存在或不可见，请重新选择", 409);
+        if (!rackEnabled(r, s.settings)) fail("申请包含未启用的机柜，请重新选择", 409);
         if (r.status !== "available")
           fail("部分服务器维护中或不可用，请重新选择", 409);
       }
@@ -935,6 +953,7 @@ export function mutate(
         const effectiveStart = r.startAt < now ? now : r.startAt;
         for (const id of r.resourceIds) {
           const resource = s.resources.find((x) => x.id === id && !x.deleted);
+          if (resource && !rackEnabled(resource, s.settings)) fail("申请包含未启用的机柜，无法批准", 409);
           if (!resource || resource.status !== "available")
             fail("服务器已删除、维护中或不可用", 409);
           validateTimeBlocks(resource, { startAt: effectiveStart, endAt: r.endAt });
@@ -1027,7 +1046,7 @@ export function mutate(
       if (r.status !== "approved" || r.endAt <= now) fail("原预约已结束或尚未批准，请重新申请", 409);
       if (!admin && r.pendingExtension) fail("已有待审批续期申请，请等待管理员处理", 409);
       const endAt = new Date(text(action.endAt, "新的结束时间", 64)).toISOString();
-      const resourceIds = extensionResourceIds(r, s.bookings, now, false, s.resources);
+      const resourceIds = extensionResourceIds(r, s.bookings, now, false, s.resources.filter(x => rackEnabled(x, s.settings)));
       validateExtension(r, endAt, resourceIds);
       const note = text(action.note ?? "", "续期说明", 1000, false);
       if (admin) applyExtension(r, endAt, resourceIds, note);
@@ -1268,7 +1287,7 @@ export function serializePublic(
   const originalPlans = new Map(s.weeklyPlans.map(plan => [plan.id, plan]));
   const isDedicated = dedicatedBooking(s.requests);
   s = visibleResourceState(s, actor);
-  const visibleRacks = actor.role !== "admin" && s.settings.excludedLiveRacks ? liveRackCounts(s.resources) : null;
+  const visibleRacks = actor.role !== "admin" && s.settings.excludedBlueRacks ? blueRackCounts(s.resources) : null;
   return {
     ...s,
     ...weekly,
@@ -1281,7 +1300,7 @@ export function serializePublic(
       ? { ...booking, dedicated: true as const } : booking),
     settings: actor.role === "admin" ? s.settings : {
       announcement: s.settings.announcement, authorSignature: s.settings.authorSignature,
-      ...(visibleRacks && { excludedLiveRacks: excludedLiveRacks(s.settings).filter(rack => visibleRacks.has(rack)) }),
+      ...(visibleRacks && { excludedBlueRacks: excludedBlueRacks(s.settings).filter(rack => visibleRacks.has(rack)) }),
     },
     invitations: actor.role === "admin" ? s.invitations : [],
     accounts:

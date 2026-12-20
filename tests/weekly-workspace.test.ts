@@ -18,6 +18,7 @@ const sec = (s: State, part: WeeklySectionName = "multi") => plan(s).v2!.section
 const act = (s: State, type: string, data: Record<string, unknown> = {}, part: WeeklySectionName = "multi", actor = admin, clock = now) => mutate(s, actor, { type: `weekly.v2.${type}`, planId: plan(s)?.id, section: part, ...data }, clock);
 function setup(n = 6) {
   let s = emptyState();
+  s.settings.excludedBlueRacks = []; // The 40-machine fixture uses cabinets 01 through 10, including 04.
   s.resources = Array.from({ length: n }, (_, i) => ({ id: `r${i}`, name: `A5-${i}`, ip: `192.0.2.${i + 1}`, type: "A5八卡", zone: "blue" as const, family: "A5" as const, rack: `柜${Math.floor(i / 4) + 1}`, accessMode: "bare" as const, location: "测试", sharingMode: "exclusive" as const, status: "available" as const, note: "", deleted: false, createdAt: now, updatedAt: now }));
   s = act(s, "create", { weekStart: week, groupIds: ["g1", "g2"] });
   return act(s, "settings", { completeSetup: true, modelTags: [{ id: "model-qwen", name: "qwen", priority: 2 }] }, "day");

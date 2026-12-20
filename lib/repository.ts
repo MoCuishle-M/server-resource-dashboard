@@ -52,10 +52,10 @@ export async function loadCurrentUseState(db: D1Database, userId: string | null,
       'weeklySection', json_extract(payload, '$.weeklySection'),
       'sourceRequestId', json_extract(payload, '$.sourceRequestId')) AS payload FROM requests`),
     db.prepare("SELECT payload FROM bookings WHERE julianday(json_extract(payload, '$.endAt')) > julianday(?)").bind(since),
-    db.prepare("SELECT json_extract(payload, '$.excludedLiveRacks') AS payload FROM site_settings WHERE id='main'"),
+    db.prepare("SELECT json_extract(payload, '$.excludedBlueRacks') AS payload FROM site_settings WHERE id='main'"),
   ]);
   const state = emptyState();
-  if (settings.results[0]?.payload) state.settings.excludedLiveRacks = JSON.parse(settings.results[0].payload);
+  if (settings.results[0]?.payload) state.settings.excludedBlueRacks = JSON.parse(settings.results[0].payload);
   state.resources = resources.results.map(row => JSON.parse(row.payload));
   if (groups.results.length) state.groups = groups.results.map(row => JSON.parse(row.payload));
   if (!state.groups.some(group => group.id === PLATFORM_GROUP_ID)) state.groups.push(platformGroup());

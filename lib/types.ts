@@ -120,7 +120,7 @@ export type SiteSettings = {
   authorSignature: string;
   weeklyDefaults?: WeeklyServerRow[];
   weeklyPoolIds?: string[];
-  excludedLiveRacks?: number[];
+  excludedBlueRacks?: number[];
 };
 export type AdminInvitation = {
   id: string;

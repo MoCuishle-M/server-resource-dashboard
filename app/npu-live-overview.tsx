@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { liveLocation, liveView, readLiveCards, type CardState, type FleetSnapshot, type LiveView, type liveHistory } from "@/lib/npu-live";
 import { minuteMs, type NpuDay, type NpuLatest } from "@/lib/npu-usage";
-import { canViewNpuFleet, canViewNpuUsage, excludedLiveRacks, resourceStatusLabels } from "@/lib/resource-policy";
+import { canViewNpuFleet, canViewNpuUsage, excludedBlueRacks, resourceStatusLabels } from "@/lib/resource-policy";
 import type { PublicState, Resource } from "@/lib/types";
 import "./npu-live.css";
 
@@ -163,7 +163,7 @@ export default function NpuLiveOverview({state, demo, groupId, onDetail}: {
   const cacheAge = cached ? performance.now() - cached.receivedAt : 0;
   const view = cached && cacheAge < minuteMs ? cached.view : null;
   const now = cached ? cached.serverTimeAtReceipt + cacheAge : 0;
-  const excluded = excludedLiveRacks(state.settings);
+  const excluded = excludedBlueRacks(state.settings);
   const rows = view?.machines.filter(row => row.until > now && !excluded.includes(row.rack)) ?? [];
   const nextChange = Math.min(minuteMs - cacheAge, ...rows.map(row => (row.until - now) % minuteMs || minuteMs));
   useEffect(() => {

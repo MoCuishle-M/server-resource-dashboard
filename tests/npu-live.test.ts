@@ -47,7 +47,7 @@ test("dynamic rack visibility includes new inventory but preserves reservations 
   const ids = (data: State) => liveView(data,visitor,"g1",now,1,[],[]).machines.map(m => m.id);
   assert.equal(count(s), 72);
   assert.deepEqual(ids(s), ["r12-3","r13-7"]);
-  const action = {type:"site.liveRacks", changes:[{rack:13, visible:false}]};
+  const action = {type:"site.blueRacks", changes:[{rack:13, visible:false}]};
   for (const user of [visitor,actor,{...actor,role:"member" as const}])
     assert.throws(() => mutate(s,user,action), {status:403});
   for (const changes of [[null], [{rack:13, visible:"false"}], [{rack:99,visible:true}], [...action.changes,...action.changes]])
@@ -60,10 +60,10 @@ test("dynamic rack visibility includes new inventory but preserves reservations 
   const next = mutate(saved,admin,{type:"site.settings",announcement:"test"});
   next.resources.push({...makeResource("r17"), rack:"17柜"});
   assert.equal(count(serializePublic(next, visitor, iso(1200), true)),65);
-  assert.equal(count(mutate(next,admin,{type:"site.liveRacks", changes:[{rack:13,visible:true}]})),73);
+  assert.equal(count(mutate(next,admin,{type:"site.blueRacks", changes:[{rack:13,visible:true}]})),73);
   const retired = {...makeResource("r04"),rack:"计算柜04"};
   assert.equal(liveLocation(retired,s.settings,admin),null);
-  assert.equal(liveLocation(retired,{...s.settings,excludedLiveRacks:[]},visitor),null);
+  assert.equal(liveLocation(retired,{...s.settings,excludedBlueRacks:[]},visitor),null);
   for (const override of [{hidden:true},{deleted:true},{zone:"green" as const},{ip:""},{rack:"unknown"}])
     assert.equal(liveLocation({...resources[0], ...override},s.settings,admin),null);
 });
@@ -184,10 +184,10 @@ test("live D1 query preserves inherited task sections while omitting unrelated h
       {id:"r1", snapshot:{at:now, expected:1, cards:[{state:"idle"}]}},
     ]);
     const original = await loadState(db);
-    const updated = mutate(original, {...actor,role:"admin"}, {type:"site.liveRacks",changes:[{rack:9,visible:false}]});
+    const updated = mutate(original, {...actor,role:"admin"}, {type:"site.blueRacks",changes:[{rack:9,visible:false}]});
     await saveState(db,original,updated);
     const filtered = await loadCurrentUseState(db,null,null,iso(900));
-    assert.deepEqual(filtered.settings.excludedLiveRacks, (await loadState(db)).settings.excludedLiveRacks);
+    assert.deepEqual(filtered.settings.excludedBlueRacks, (await loadState(db)).settings.excludedBlueRacks);
     assert.deepEqual(await readFleetSnapshots(db,filtered,visitor), []);
     assert.deepEqual((await readLive(db,filtered,actor,url,now)).machines, []);
   } finally {

@@ -85,9 +85,34 @@ test("CSV/Excel rows support unavailable and boolean visibility; blanks preserve
   assert.throws(() => apply(s, { type: "resource.save", resource: { ...row, ip: "192.0.2.212", hidden: "false" } }), /隐藏设置/);
 });
 
+test("rack switches prevent new assignments but preserve approved bookings and their history", () => {
+  let s = setup();
+  const [first, second] = s.resources;
+  Object.assign(first, {zone:"blue",rack:"计算柜13"});
+  Object.assign(second, {zone:"green",rack:"计算柜13"});
+  const toggle = (visible: boolean) => apply(s, {type:"site.blueRacks",changes:[{rack:13,visible}]});
+  s = request(s,[first.id,second.id]);
+  s = apply(s,{type:"request.review",id:s.requests[0].id,approve:true});
+  const booked = structuredClone(s.bookings);
+  s = request(s,[first.id]);
+  s = toggle(false);
+  const clock = "2026-10-21T02:00:00.000Z";
+  assert.deepEqual(groupUsage(s,"g1",clock),{count:1,hours:1});
+  assert.deepEqual(currentResourceUsage(s,first.id,clock).groupIds,["g1"]);
+  assert.throws(() => request(s,[first.id]),/未启用/);
+  assert.throws(() => apply(s,{type:"request.review",id:s.requests[1].id,approve:true}),/未启用/);
+  assert.throws(() => apply(s,{type:"schedule.move",draftRevision:s.revision,moves:[
+    {bookingId:s.bookings[1].id,resourceId:first.id}]}),/未启用/);
+  assert.deepEqual(s.bookings,booked);
+  s = toggle(true);
+  assert.deepEqual(groupUsage(s,"g1",clock),{count:2,hours:2});
+});
+
 test("blue cabinet04 is hidden only from visitors including mixed request details", () => {
   let s = setup();
   s.resources[1] = { ...s.resources[1], zone: "blue", family: "A5", rack: "计算柜04" };
+  assert.throws(() => request(s, s.resources.map(r => r.id)), /未启用/);
+  s = apply(s, { type: "site.blueRacks", changes: [{rack:4, visible:true}] });
   s = request(s, s.resources.map(r => r.id));
   s = apply(s, { type: "request.review", id: s.requests[0].id, approve: true });
   const visitor = { ...contact, role: "visitor" as const, userId: "", groupId: "" };

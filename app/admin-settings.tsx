@@ -2,29 +2,29 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, Plus } from "lucide-react";
 import type { Action, PublicState } from "@/lib/types";
-import { excludedLiveRacks, liveRackCounts } from "@/lib/resource-policy";
+import { excludedBlueRacks, blueRackCounts } from "@/lib/resource-policy";
 
 type SettingsProps = {
   state: PublicState; busy: boolean;
   onAction: (action: Action, message: string) => Promise<boolean>;
 };
 
-function LiveRackSettings({ state, busy, onAction }: SettingsProps) {
+function BlueRackSettings({ state, busy, onAction }: SettingsProps) {
   const [draft, setDraft] = useState<Record<number, boolean>>({});
-  const racks = [...liveRackCounts(state.resources)].sort(([a], [b]) => a - b);
-  const excluded = excludedLiveRacks(state.settings);
+  const racks = [...blueRackCounts(state.resources)].sort(([a], [b]) => a - b);
+  const excluded = excludedBlueRacks(state.settings);
   const saved = (rack: number) => !excluded.includes(rack);
   const selected = (rack: number) => draft[rack] ?? saved(rack);
   const visible = racks.filter(([rack]) => selected(rack));
   const changes = racks.filter(([rack]) => selected(rack) !== saved(rack))
     .map(([rack]) => ({ rack, visible: selected(rack) }));
-  return <section className="panel" aria-label="实时机柜展示">
-    <div className="section-heading"><div><h2>实时机柜展示</h2>
-      <p>仅影响「服务器与卡状态」和「当前用机」。新增蓝区机柜默认展示。</p>
+  return <section className="panel" aria-label="蓝区机柜范围">
+    <div className="section-heading"><div><h2>蓝区机柜范围</h2>
+      <p>用于资源总览、使用排期、资源申请、周会分配和 NPU 使用分析。新增机柜默认启用。</p>
     </div></div>
     <form className="settings-form" onSubmit={async e => {
       e.preventDefault();
-      if (changes.length && await onAction({ type: "site.liveRacks", changes }, "机柜展示已保存")) setDraft({});
+      if (changes.length && await onAction({ type: "site.blueRacks", changes }, "机柜范围已保存")) setDraft({});
     }}>
       <div className="live-rack-toolbar">
         <strong>已选 {visible.length} / {racks.length} 柜 · {visible.reduce((sum, [, count]) => sum + count, 0)} 台</strong>
@@ -38,7 +38,8 @@ function LiveRackSettings({ state, busy, onAction }: SettingsProps) {
           {String(rack).padStart(2, "0")}柜 <span>{count} 台</span>
         </label>)}
       </div>
-      <div className="settings-submit"><button className="button primary" disabled={busy || !changes.length}>保存机柜展示</button></div>
+      {changes.some(change => !change.visible) && <small className="orange-text">取消勾选会排除该柜的历史统计，已有预约和采样记录仍保留。</small>}
+      <div className="settings-submit"><button className="button primary" disabled={busy || !changes.length}>保存机柜范围</button></div>
     </form>
   </section>;
 }
@@ -62,7 +63,7 @@ export default function AdminSettings({ state, busy, onAction }: SettingsProps) 
         <div className="settings-submit"><button className="button primary" disabled={busy || !dirty}>保存公告与签名</button></div>
       </form>
     </section>
-    <LiveRackSettings state={state} busy={busy} onAction={onAction} />
+    <BlueRackSettings state={state} busy={busy} onAction={onAction} />
     <section className="panel">
       <div className="section-heading"><div><h2><ShieldCheck size={18} />管理员管理</h2><p>现有管理员可邀请或授权新管理员，权限覆盖资源、审批及网站设置。</p></div></div>
       <form className="settings-form admin-invite-form" onSubmit={async e => {

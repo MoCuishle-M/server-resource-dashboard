@@ -1,5 +1,6 @@
 import type { Action, Actor, GreenMachine, MeetingPool, State, WeeklyPlan, WeeklySectionName, WorkspaceDemand, WorkspaceSection } from "./types";
 import { intakePoolOf } from "./weekly-intake";
+import { rackEnabled } from "./resource-policy";
 import { calendarRange } from "./schedule";
 import { blueA5, chinaStamp } from "./weekly-workspace";
 import {
@@ -52,7 +53,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     const resourceIds = list(a.resourceIds, "机器清单"),
       groups = list(a.groups, "参与组"),
       reservedRacks = list(a.reservedRacks, "常占柜");
-    const pool = s.resources.filter((r) => resourceIds.includes(r.id) && blueA5(r));
+    const pool = s.resources.filter((r) => resourceIds.includes(r.id) && blueA5(r) && rackEnabled(r, s.settings));
     const green: GreenMachine[] = [];
     if (a.green !== undefined) {
       if (!Array.isArray(a.green) || a.green.length > 500) fail("绿区机器清单无效");
