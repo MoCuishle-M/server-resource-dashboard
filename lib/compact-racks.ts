@@ -1,21 +1,36 @@
 import type { Booking, Resource, State, WeeklyPlan } from "./types";
 import { compatibleMoveTarget, movableBooking, type ScheduleMove } from "./schedule-move";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
-import { isReserved, rackOf } from "./weekly-meeting";
+import { isReserved, physicalRackKey } from "./weekly-meeting";
 import { blueA5, overlaps } from "./weekly-workspace";
 
 type Schedule = Pick<State, "resources" | "requests" | "bookings">;
 type Job = { rows: Booking[]; hosts: Set<string>; slots: Set<string> };
 const intersect = (a: Set<string>, b: Set<string>) => [...a].some(x => b.has(x));
-const cabinet = (r: Resource) => JSON.stringify([r.location.trim(), rackOf(r)]);
+
+// A 16-host job requires 8 + 8. Smaller paired jobs can use any two partial racks.
+function placements(racks: string[][], count: number, taken: Set<string>) {
+  const free = racks.map(ids => ids.filter(id => !taken.has(id)).slice(0, 8));
+  if (count <= 8) return free.filter(ids => ids.length >= count).map(ids => ids.slice(0, count));
+  const options: string[][] = [];
+  for (const [i, first] of free.entries()) {
+    for (const second of free.slice(i + 1)) {
+      for (let n = first.length; n >= count - second.length; n--) {
+        options.push([...first.slice(0, n), ...second.slice(0, count - n)]);
+      }
+    }
+  }
+  return options;
+}
 
 // Propose moves only. The normal preview, revision check and server validation still apply.
 export function compactRacks(s: Schedule, plan: WeeklyPlan, now: string): ScheduleMove[] {
   const w = plan.v2, snap = w?.sections.multi.published;
   if (!w?.meeting || !snap) return [];
-  const pool = s.resources.filter(r => blueA5(r) && r.rack && plan.resourceIds?.includes(r.id)
-    && r.status === "available" && !isReserved(plan, r));
-  const resources = new Map(pool.map(r => [r.id, r]));
+  // A failure after publication must not prevent moving a booking off its original host.
+  const members = s.resources.filter(r => blueA5(r) && r.rack && plan.resourceIds?.includes(r.id) && !isReserved(plan, r));
+  const resources = new Map(members.map(r => [r.id, r]));
+  const targets = members.filter(r => r.status === "available");
   const requests = new Map(s.requests.map(r => [r.id, r]));
   const active = s.bookings.filter(b => b.status === "scheduled" && b.endAt > now);
   const jobs: Job[] = [];
@@ -31,7 +46,7 @@ export function compactRacks(s: Schedule, plan: WeeklyPlan, now: string): Schedu
     if ((d.poolId && d.poolId !== "blue-a5") || d.manualResourceIds?.length) continue;
     const rows = byDemand.get(d.id) ?? [];
     const hosts = new Set(rows.map(b => b.resourceId));
-    if (!hosts.size || hosts.size !== (d.negotiated ?? d.desired) || (hosts.size > 8 && hosts.size !== 16)
+    if (!hosts.size || hosts.size !== (d.negotiated ?? d.desired) || hosts.size > 16
       || rows.length !== hosts.size * d.slotIds.length
       || rows.some(b => b.groupId !== d.groupId || !resources.has(b.resourceId) || !movableBooking(b, requests.get(b.requestId), now))
       || !d.slotIds.every(id => {
@@ -45,7 +60,7 @@ export function compactRacks(s: Schedule, plan: WeeklyPlan, now: string): Schedu
   const remaining = new Set(jobs);
   for (const seed of jobs) {
     if (!remaining.has(seed) || seed.hosts.size !== 16 ||
-      new Set([...seed.hosts].map(id => cabinet(resources.get(id)!))).size <= 2) continue;
+      new Set([...seed.hosts].map(id => physicalRackKey(resources.get(id)!))).size <= 2) continue;
     // Connect both sides of midnight, including smaller jobs sharing either slot.
     const component = [seed];
     remaining.delete(seed);
@@ -70,20 +85,17 @@ export function compactRacks(s: Schedule, plan: WeeklyPlan, now: string): Schedu
         return r.location.trim() !== source.location.trim() || !compatibleMoveTarget(source, r);
       })) return [];
       const times = [...new Map(job.rows.map(b => [b.startAt, b])).values()];
-      for (const r of pool) {
+      for (const r of targets) {
         if (r.location.trim() !== source.location.trim() || !compatibleMoveTarget(source, r) ||
           times.some(t => overlappingTimeBlocks(r, t).length ||
             fixed.some(b => b.resourceId === r.id && overlaps(b, t)) ||
             w.suppressions.some(x => x.resourceId === r.id && (!x.groupId || x.groupId === t.groupId) && overlaps(x, t)))) continue;
-        const key = cabinet(r);
+        const key = physicalRackKey(r);
         if (!racks.has(key)) racks.set(key, []);
         racks.get(key)!.push(r.id);
       }
-      const single = [...racks.values()].filter(ids => ids.length >= Math.min(job.hosts.size, 8));
-      for (const ids of single) ids.sort((a, b) => Number(job.hosts.has(b)) - Number(job.hosts.has(a)));
-      return job.hosts.size === 16
-        ? single.flatMap((a, i) => single.slice(i + 1).map(b => [a, b]))
-        : single.map(a => [a]);
+      for (const ids of racks.values()) ids.sort((a, b) => Number(job.hosts.has(b)) - Number(job.hosts.has(a)));
+      return [...racks.values()];
     });
     const placed: Set<string>[] = [];
     let best: ScheduleMove[] | undefined;
@@ -94,9 +106,7 @@ export function compactRacks(s: Schedule, plan: WeeklyPlan, now: string): Schedu
       if (i === ordered.length) { best = moves; return; }
       const job = ordered[i];
       const taken = new Set(placed.flatMap((ids, k) => intersect(ordered[k].slots, job.slots) ? [...ids] : []));
-      const perRack = Math.min(8, job.hosts.size);
-      const options = choices[i].map(racks => racks.flatMap(ids => ids.filter(id => !taken.has(id)).slice(0, perRack)))
-        .filter(ids => ids.length === job.hosts.size)
+      const options = placements(choices[i], job.hosts.size, taken)
         .sort((a, b) => a.filter(id => !job.hosts.has(id)).length - b.filter(id => !job.hosts.has(id)).length);
       for (const ids of options) {
         if (budget <= 0) break;

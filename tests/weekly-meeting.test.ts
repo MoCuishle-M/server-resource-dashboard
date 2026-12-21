@@ -65,6 +65,68 @@ test("a 16-host draft reunites two full racks and moves both overnight slots ato
   }
 });
 
+test("a fault on a source host permits evacuation but never placement on that host", () => {
+  const s = fragmentedWeek(now);
+  const failed = s.resources.find(r => r.id === "server-02-0")!;
+  failed.status = "fault";
+  const moves = compactRacks(s, current(s), now);
+  assert.equal(moves.length, 15);
+  assert.ok(moves.every(m => m.resourceId !== failed.id));
+  const result = mutate(s, demoAdmin, { type: "schedule.move", moves, draftRevision: s.revision }, now);
+  assert.ok(!result.bookings.some(b => b.resourceId === failed.id && b.status === "scheduled"));
+  assert.equal(multi(result).published!.allocations.find(a => a.resourceIds.length === 16)!
+    .resourceIds.filter(id => id.startsWith("server-11-")).length, 8);
+});
+
+for (const size of [9, 15]) test(`a simultaneous ${size}-host job can move intact to free two racks`, () => {
+  const s = meetingDemo(now);
+  current(s).resourceIds!.push(...s.resources.filter(r => r.rack === "计算柜01").map(r => r.id));
+  // In the 9-host case the only remaining space is 7 + 2, not 8 + 1.
+  if (size === 9) for (const r of s.resources) {
+    if (/^server-(09-7|11-[2-7])$/.test(r.id)) r.status = "fault";
+  }
+  const [big, other] = multi(s).demands;
+  Object.assign(big, { desired: 16, high: true });
+  Object.assign(other, { desired: size, high: false, slotIds: [...big.slotIds], continuous: false });
+  multi(s).demands = [big, other];
+  const live = publish(s, [big.id, other.id]);
+  // Exchange five hosts between the two jobs, leaving both fragmented.
+  const swap = live.bookings.filter(b => /^server-(02|09)-[0-4]$/.test(b.resourceId)).map(b => ({
+    bookingId: b.id, resourceId: b.resourceId.replace(/-(02|09)-/, tag => tag === "-02-" ? "-09-" : "-02-"),
+  }));
+  assert.equal(swap.length, 10);
+  const split = mutate(live, demoAdmin, { type: "schedule.move", moves: swap, draftRevision: live.revision }, now);
+  const moves = compactRacks(split, current(split), now);
+  assert.ok(moves.length > 0 && moves.length <= 10);
+  const result = mutate(split, demoAdmin, { type: "schedule.move", moves, draftRevision: split.revision }, now);
+  const slots = multi(result).published!.allocations;
+  assert.deepEqual(slots.map(a => a.resourceIds.length).sort((a, b) => a - b), [size, 16]);
+  assert.equal(new Set(slots.flatMap(a => a.resourceIds)).size, size + 16);
+  const hosts = slots.find(a => a.resourceIds.length === 16)!.resourceIds;
+  assert.equal(new Set(hosts.map(id => id.split("-")[1])).size, 2);
+});
+
+test("a partial cabinet in another room does not inflate the capacity of a full cabinet with the same number", () => {
+  const s = meetingDemo(now);
+  const [big] = multi(s).demands;
+  big.desired = 16;
+  multi(s).demands = [big];
+  for (const r of s.resources) {
+    if (r.rack === "计算柜02") {
+      r.rack = "09柜";
+      r.location = "另一机房";
+      if (r.id.endsWith("-7")) r.status = "fault";
+    }
+    if (r.id === "server-09-0") r.rack = "柜9";
+  }
+  const ids = preview(s).assignments.get(big.id)!;
+  assert.equal(ids.length, 16);
+  assert.ok(ids.every(id => /^server-(09|11)-/.test(id)));
+  // Once both rooms have a full 09, only the original room has a second full rack.
+  s.resources.find(r => r.id === "server-02-7")!.status = "available";
+  assert.deepEqual(preview(s).assignments.get(big.id), ids);
+});
+
 test("rack suggestions skip blocked targets, incomplete tasks and started runs", () => {
   const s = fragmentedWeek(now);
   const propose = (x: State, clock = now) => compactRacks(x, current(x), clock);
