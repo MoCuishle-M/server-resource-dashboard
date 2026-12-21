@@ -221,6 +221,31 @@ try {
   if (writes !== 4) throw new Error("All 15 moves must share one commit");
   await expect(row("192.0.2.25").getByRole("button", { name: /上下文扩展/ })).toBeVisible();
   console.log("PASS: linked overnight drag, edit, undo and one 16-host compaction write");
+
+  // Run the same swap entirely by hand, with a temporary conflict between the two legs.
+  state = fragmentedWeek(today);
+  await openSchedule();
+  await night.click({ modifiers: ["Shift"] });
+  const choose = page.getByLabel("移动到目标机器");
+  const moveSelected = page.getByRole("button", { name: "移动所选", exact: true });
+  await choose.selectOption("server-02-0");
+  await moveSelected.click();
+  await expect(page.locator(".schedule-move-conflicts")).toContainText("重叠");
+  await row("192.0.2.9").getByRole("button", { name: /上下文扩展/ }).click({ modifiers: ["Shift"] });
+  await choose.selectOption("server-11-0");
+  await moveSelected.click();
+  await page.getByRole("button", { name: "核对变更", exact: true }).click();
+  await expect(page.locator(".schedule-move-list li")).toHaveCount(15);
+  await expect(linked).toHaveCount(8);
+  await expect(confirm).toBeEnabled();
+  if (writes !== 4) throw new Error("Intermediate conflicts must stay in the draft");
+  await confirm.click();
+  await expect(page.getByRole("region", { name: "批量调整草稿" })).toHaveCount(0);
+  if (writes !== 5) throw new Error("Manual swap must commit exactly once");
+  await expect(row("192.0.2.9").getByRole("button", { name: /强化训练/ })).toBeVisible();
+  await page.getByLabel("排期日期").fill("2026-12-15");
+  await expect(row("192.0.2.9").getByRole("button", { name: /强化训练/ })).toBeVisible();
+  console.log("PASS: manual 4-host overnight and 7-host return swap saves all 15 moves once");
 } finally {
   await browser.close();
 }

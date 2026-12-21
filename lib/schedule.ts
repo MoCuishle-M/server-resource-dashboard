@@ -63,8 +63,9 @@ export function timelineTicks(range: TimelineRange) {
   return times.map((time) => ({ at: new Date(time).toISOString(), percent: (time - start) / span * 100 }));
 }
 
-export function layoutBookings(bookings: Booking[], range: TimelineRange) {
-  return layoutRanges(displayBookings(bookings), range, booking => priorityRank[booking.priority]);
+export function layoutBookings(bookings: Booking[], range: TimelineRange, editing = false) {
+  // A temporary overlap during a swap must leave both bookings clickable.
+  return layoutRanges(displayBookings(bookings), range, editing ? undefined : booking => priorityRank[booking.priority]);
 }
 
 export function layoutTimeBlocks(blocks: ResourceTimeBlock[], range: TimelineRange) {

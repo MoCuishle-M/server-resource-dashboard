@@ -293,7 +293,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const resourceRows = scheduleResources.filter(r => matchesSearch(r) && (types === null || types.includes(r.type))
     && (!family || (r.family || "unset") === family) && (!zone || (r.zone || "unset") === zone))
     .map(resource => {
-      const { bars } = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range);
+      const { bars } = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range, editing);
       const regular = new Map<string, Booking[]>();
       const summaryBars = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), summaryRange).bars;
       for (const { booking } of summaryBars) {

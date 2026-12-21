@@ -106,6 +106,55 @@ for (const size of [9, 15]) test(`a simultaneous ${size}-host job can move intac
   assert.equal(new Set(hosts.map(id => id.split("-")[1])).size, 2);
 });
 
+test("compacting a 16-host job can leave the linked 15-host job on 6 + 5 + 4", () => {
+  const s = meetingDemo(now);
+  current(s).resourceIds!.push(...s.resources.filter(r => r.rack === "计算柜01").map(r => r.id));
+  for (const r of s.resources) {
+    if (r.rack === "计算柜09" && /-[67]$/.test(r.id)) r.status = "fault";
+    if (r.rack === "计算柜11" && /-[567]$/.test(r.id)) r.status = "fault";
+  }
+  for (let i = 0; i < 4; i++) {
+    const id = "extra-" + i;
+    s.resources.push({ ...s.resources[i], id, rack: "计算柜13", name: "13柜CPU" + i, ip: "192.0.2." + (80 + i) });
+    current(s).resourceIds!.push(id);
+  }
+  const [big, other] = multi(s).demands;
+  Object.assign(big, { desired: 16, high: true });
+  Object.assign(other, { desired: 15, high: false, slotIds: [...big.slotIds], continuous: false });
+  multi(s).demands = [big, other];
+  const live = publish(s, [big.id, other.id]);
+  const swap = ["server-02-0", "extra-0"].map((id, i, ids) => ({
+    bookingId: live.bookings.find(b => b.resourceId === id)!.id, resourceId: ids[1 - i],
+  }));
+  const split = mutate(live, demoAdmin, { type: "schedule.move", moves: swap, draftRevision: live.revision }, now);
+  const moves = compactRacks(split, current(split), now);
+  assert.equal(moves.length, 2);
+  const result = mutate(split, demoAdmin, { type: "schedule.move", moves, draftRevision: split.revision }, now);
+  const assignments = (state: State) => multi(state).published!.allocations.map(a => a.resourceIds.toSorted());
+  assert.deepEqual(assignments(result), assignments(live));
+});
+
+test("a cross-room 16-host publication reunites in one room after a failed node recovers", () => {
+  const s = meetingDemo(now);
+  const [big] = multi(s).demands;
+  big.desired = 16;
+  multi(s).demands = [big];
+  for (const r of s.resources) {
+    if (r.rack === "计算柜11") r.location = "另一机房";
+    if (r.id === "server-09-7" || r.id === "server-02-7") r.status = "fault";
+  }
+  const distribution = (state: State) => ["02", "09", "11"].map(rack =>
+    multi(state).published!.allocations[0].resourceIds.filter(id => id.startsWith("server-" + rack + "-")).length);
+  const split = publish(s, [big.id]);
+  assert.deepEqual(distribution(split), [7, 1, 8]);
+  split.resources.find(r => r.id === "server-09-7")!.status = "available";
+  split.resources.find(r => r.id === "server-02-7")!.status = "available";
+  const moves = compactRacks(split, current(split), now);
+  assert.equal(moves.length, 8);
+  const result = mutate(split, demoAdmin, { type: "schedule.move", moves, draftRevision: split.revision }, now);
+  assert.deepEqual(distribution(result), [8, 8, 0]);
+});
+
 test("a partial cabinet in another room does not inflate the capacity of a full cabinet with the same number", () => {
   const s = meetingDemo(now);
   const [big] = multi(s).demands;
