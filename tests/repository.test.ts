@@ -388,3 +388,31 @@ test("legacy resource payloads default to exclusive; shared bookings persist for
     await mf.dispose();
   }
 });
+
+test("D1 loads an audit history larger than a single RPC response", async () => {
+  const mf = new Miniflare({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', compatibilityDate: "2026-05-15", d1Databases: ["DB"] });
+  try {
+    const db = (await mf.getD1Database("DB")) as unknown as D1Database;
+    const sql = (await Promise.all((await readdir("drizzle")).filter(name => name.endsWith(".sql")).sort().map(name => readFile(`drizzle/${name}`, "utf8")))).join("\n--> statement-breakpoint\n");
+    await db.batch(sql.split("--> statement-breakpoint").filter(x => x.trim()).map(x => db.prepare(x)));
+    const insert = db.prepare(`
+      INSERT INTO audits(id, payload)
+      SELECT printf('audit-%03d', value), json_object(
+        'id', printf('audit-%03d', value), 'at', ?, 'after', hex(zeroblob(262144)),
+        'entityType', CASE WHEN value = 0 THEN 'account' ELSE 'resource' END
+      )
+      FROM json_each(?)
+    `);
+    const ids = Array.from({ length: 66 }, (_, i) => i);
+    await insert.bind(now, JSON.stringify(ids)).run();
+
+    const loaded = await loadState(db);
+    assert.deepEqual(loaded.audits.map(audit => audit.id), ids.map(id => `audit-${String(id).padStart(3, "0")}`));
+    assert.equal(loaded.audits.at(-1)?.after.length, 524288);
+
+    const summary = await loadState(db, () => "summary");
+    assert.deepEqual(summary.audits.map(audit => audit.id), loaded.audits.slice(1).map(audit => audit.id));
+    assert(summary.audits.every(audit => !Object.hasOwn(audit, "after")));
+    assert.deepEqual((await loadState(db, () => "none")).audits, []);
+  } finally { await mf.dispose(); }
+});

@@ -5,12 +5,24 @@ import { hasExcelEntries } from "./weekly-meeting";
 import { enrollAdmin } from "./admin-enrollment";
 import { loadCurrentUseState, loadState, saveState } from "./repository";
 import type { Action, Actor } from "./types";
-export async function context(currentUseSince?: string) {
+export async function context({ currentUseSince, includeAudits = true }: {
+  currentUseSince?: string;
+  includeAudits?: boolean;
+} = {}) {
   if (!env.DB) throw new DomainError(503, "数据库尚未连接，请联系管理员");
   const u = await getChatGPTUser();
+  const configured = ((env as unknown as Record<string, string>).ADMIN_EMAILS ?? "")
+    .split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+  const email = u?.email.trim().toLowerCase();
   const s = currentUseSince
-    ? await loadCurrentUseState(env.DB, u?.userId ?? null, u?.email.trim().toLowerCase() ?? null, currentUseSince)
-    : await loadState(env.DB);
+    ? await loadCurrentUseState(env.DB, u?.userId ?? null, email ?? null, currentUseSince)
+    : await loadState(env.DB, state => {
+      if (!includeAudits) return "none";
+      if (u && (state.accounts.some(a => a.userId === u.userId && a.role === "admin" && a.status === "approved") ||
+          state.invitations.some(i => i.email === email && i.status === "pending") ||
+          (email && configured.includes(email)))) return "full";
+      return "summary";
+    });
   const actor: Actor = {
     userId: u?.userId ?? "",
     email: u?.email ?? "",
@@ -19,11 +31,9 @@ export async function context(currentUseSince?: string) {
     groupId: "",
     employeeId: "",
   };
-  const configured = ((env as unknown as Record<string, string>).ADMIN_EMAILS ?? "")
-    .split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
   const enrolled = enrollAdmin(s, u, configured, new Date().toISOString());
   if (enrolled !== s) {
-    if (currentUseSince) return context();
+    if (currentUseSince) return context({ includeAudits: false });
     await saveState(env.DB, s, enrolled);
     Object.assign(s, enrolled);
   }
