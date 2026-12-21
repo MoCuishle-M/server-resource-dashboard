@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const { actor, db, s } = await context(new Date().toISOString());
+    const { actor, db, s } = await context({ currentUseSince: new Date().toISOString() });
     return Response.json(await readFleetSnapshots(db, s, actor), {
       headers: { "Cache-Control": "private, no-store" },
     });
