@@ -100,7 +100,7 @@ export function Setup({
   const pool = s.resources.filter(r => blueA5(r) && rackEnabled(r, s.settings));
   const greenOptions = s.resources.flatMap(r => {
     const poolId = intakePoolOf(r);
-    return poolId && poolId !== "blue-a5" && r.status === "available" ? [{ r, poolId }] : [];
+    return rackEnabled(r, s.settings) && poolId && poolId !== "blue-a5" && r.status === "available" ? [{ r, poolId }] : [];
   });
   // Carry an old, unsubmitted scope into the administrator's confirmation form.
   const legacy = plan?.v3 && Object.keys(plan.v3.pools).length ? plan.v3.pools : undefined;

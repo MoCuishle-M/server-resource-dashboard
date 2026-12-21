@@ -42,8 +42,8 @@ const states: Record<string, string> = {
 
 function demoAnalysis(state: State, start: string, end: string, groupId: string, resourceId: string, scope?: UsageScope) {
   const range = usageRange(start, end, Date.now());
-  const hosts = [...state.resources.slice(0, 3), ...state.resources.filter(resource =>
-    resource.id.startsWith("demo-fleet-") && resource.status === "available")];
+  const hosts = state.resources.filter((resource, index) =>
+    index < 3 || (resource.id.startsWith("demo-fleet-") && resource.status === "available"));
   const groups = state.groups.slice(0, 3);
   const bookings: Booking[] = [];
   const routineBookingIds = new Set<string>();

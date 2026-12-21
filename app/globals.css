@@ -2884,8 +2884,15 @@ th {
 .settings-form { padding: 0 24px 24px; display: grid; gap: 16px; }
 .settings-form textarea { width: 100%; }
 .settings-submit { display: flex; justify-content: flex-end; }
-.live-rack-toolbar, .live-rack-options label { display: flex; align-items: center; gap: 10px; }
-.live-rack-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)); gap: 8px; }
+.live-rack-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.rack-area { border-top: 1px solid var(--line); padding-top: 14px; }
+.rack-area .live-rack-toolbar { margin-bottom: 9px; }
+.rack-area .text-button { margin-left: auto; }
+.rack-area small { color: var(--muted); }
+.live-rack-options label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
+.live-rack-options b { font-weight: 500; overflow-wrap: anywhere; }
+.live-rack-options small { grid-column: 2 / -1; }
+.live-rack-options { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: 8px; }
 .live-rack-options label { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .live-rack-options label:has(:checked) { background: #fff8f1; border-color: #f5c8ab; }
 .live-rack-options input { accent-color: #ea6528; }

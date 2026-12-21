@@ -56,7 +56,7 @@ const reassign = (s: State, requestId: string, groupId: string) =>
 test("site scope constrains weekly capacity, manual choices, publication and published machine-hours", () => {
   const s = meetingDemo(now);
   const toggle = (state: State, rack: number, visible: boolean) =>
-    mutate(state,demoAdmin,{type:"site.blueRacks",changes:[{rack,visible}]},now);
+    mutate(state,demoAdmin,{type:"site.racks",changes:[{key:"blue:A5:"+String(rack).padStart(2,"0"),visible}]},now);
   const limited = toggle(s,2,false);
   const dayPlan = meetingRoutine(limited,current(limited),now);
   assert.equal(dayPlan.flex.length,16);
@@ -761,6 +761,23 @@ test("an unpublished green task stops locking its manual hosts when its first sl
 
   const reserved = publish(pinned, [first.id]);
   assert.throws(() => selectHost(reserved, second.id, afterStart), /手选机器不可用/);
+});
+
+test("a named green rack switch affects both green pools, without changing blue or the saved scope", () => {
+  const s = withGreen();
+  const change = (state: State, visible: boolean) => mutate(state, demoAdmin, {
+    type: "site.racks", changes: [{ key: "green:A3:A3", visible }],
+  }, now);
+  const off = change(s, false);
+  const capacity = (state: State, pool: "green-a3-bare" | "green-a3-lingshu") =>
+    meetingMulti(state, current(state), now, pool).slots[0].capacity;
+  assert.equal(capacity(off, "green-a3-bare"), 0);
+  assert.equal(capacity(off, "green-a3-lingshu"), 0);
+  assert.equal(preview(off).slots[0].capacity, 24);
+  assert.deepEqual(off.weeklyPlans, s.weeklyPlans);
+  assert.throws(() => act(off, "config", { groups: ws(s).participantGroupIds, resourceIds: current(s).resourceIds,
+    reservedRacks: ["12"], green: ws(s).meeting!.green }), /绿区 A3/);
+  assert.equal(capacity(change(off, true), "green-a3-bare"), 18);
 });
 
 test("green A3 bare and Lingshu schedule whole hosts independently of blue, through partial publication", () => {

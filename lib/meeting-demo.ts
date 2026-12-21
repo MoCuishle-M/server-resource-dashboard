@@ -5,23 +5,38 @@ import { chinaStamp } from "./weekly-workspace";
 import type { PublicState } from "./types";
 
 /** Optional local-only scenario at /demo?meeting. No real names, IDs, schedules or requests. */
-export function meetingDemo(clock?: string, contact = false): PublicState {
+export function meetingDemo(clock?: string, contact = false, allAreas = false): PublicState {
   const s = demoState(true);
   if (clock) s.now = clock;
   const monday = shiftDate(chinaStamp(calendarRange(chinaStamp(s.now).slice(0, 10), "week").startAt).slice(0, 10), 7);
   const racks = ["01", "02", "09", "11", "12"];
+  if (allAreas) racks.push("13", "14", "15", "16", "03", "04");
   const base = s.resources.find((r) => r.id === "demo-fleet-11-1")!;
   s.resources = racks.flatMap((rack, i) =>
     Array.from({ length: 8 }, (_, j) => ({
       ...base,
       name: "演示柜" + rack + "-CPU" + (j + 1),
-      id: "server-" + rack + "-" + j,
+      id: (allAreas ? "demo-fleet-" : "server-") + rack + "-" + j,
       rack: "计算柜" + rack,
       location: "演示区",
       accessMode: "bare" as const,
       ip: "192.0.2." + (i * 8 + j + 1),
     })),
   );
+  if (allAreas) {
+    s.settings.excludedRacks = ["blue:A5:03", "blue:A5:04"];
+    for (const r of s.resources) if (r.rack === "计算柜03") r.status = "unavailable";
+    for (let i = 0; i < 40; i++) {
+      const a3 = i < 32;
+      s.resources.push({
+        ...base, id: "green-demo-" + i, zone: "green", location: "演示区",
+        name: a3 ? "苏州绿区超一A3-" + (101 + i) : "绿区A5-C04-B03-CPU" + (i - 31),
+        family: a3 ? "A3" : "A5", type: a3 ? "Ascend 910B · 8卡" : "Ascend 950 · 8卡",
+        rack: a3 ? "苏州超一" : "C04-B03", accessMode: i < 16 || !a3 ? "bare" : "lingshu",
+        ip: "198.51.100." + (i + 1),
+      });
+    }
+  }
   s.bookings = [];
   s.requests = [];
   s.audits = [];
@@ -34,7 +49,10 @@ export function meetingDemo(clock?: string, contact = false): PublicState {
   apply("create", {
     weekStart: monday,
     groups: names.map((_, i) => "g" + (i + 1)),
-    resourceIds: s.resources.filter((r) => r.rack !== "计算柜01").map((r) => r.id),
+    resourceIds: s.resources.filter(r => r.zone === "blue" && !["计算柜01", "计算柜03", "计算柜04"].includes(r.rack!)).map(r => r.id),
+    green: s.resources.filter(r => r.zone === "green" && r.family === "A3").map(r => ({
+      resourceId: r.id, poolId: "green-a3-" + r.accessMode, cards: 8,
+    })),
     reservedRacks: ["12"],
   });
   const tasks: [number, string, number, string[]][] = [

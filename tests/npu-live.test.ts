@@ -6,6 +6,7 @@ import { emptyState, mutate, serializePublic } from "../lib/domain";
 import { liveHistory, liveLocation, liveView, readFleetSnapshots, readLive } from "../lib/npu-live";
 import { loadCurrentUseState, loadState, saveState } from "../lib/repository";
 import { layoutGroupAvailability } from "../lib/schedule";
+import { inventoryRacks } from "../lib/resource-policy";
 import type { Actor, Booking, Resource, State, UsageRequest } from "../lib/types";
 
 const base = Date.parse("2026-11-26T00:00:00+08:00");
@@ -47,10 +48,10 @@ test("dynamic rack visibility includes new inventory but preserves reservations 
   const ids = (data: State) => liveView(data,visitor,"g1",now,1,[],[]).machines.map(m => m.id);
   assert.equal(count(s), 72);
   assert.deepEqual(ids(s), ["r12-3","r13-7"]);
-  const action = {type:"site.blueRacks", changes:[{rack:13, visible:false}]};
+  const action = {type:"site.racks", changes:[{key:"blue:A5:13", visible:false}]};
   for (const user of [visitor,actor,{...actor,role:"member" as const}])
     assert.throws(() => mutate(s,user,action), {status:403});
-  for (const changes of [[null], [{rack:13, visible:"false"}], [{rack:99,visible:true}], [...action.changes,...action.changes]])
+  for (const changes of [[null], [{key:"blue:A5:13", visible:"false"}], [{key:"blue:A5:99",visible:true}], [...action.changes,...action.changes]])
     assert.throws(() => mutate(s,admin,{...action,changes}), {status:400});
   const saved = mutate(s,admin,action);
   assert.equal(count(saved),64);
@@ -60,12 +61,32 @@ test("dynamic rack visibility includes new inventory but preserves reservations 
   const next = mutate(saved,admin,{type:"site.settings",announcement:"test"});
   next.resources.push({...makeResource("r17"), rack:"17柜"});
   assert.equal(count(serializePublic(next, visitor, iso(1200), true)),65);
-  assert.equal(count(mutate(next,admin,{type:"site.blueRacks", changes:[{rack:13,visible:true}]})),73);
+  assert.equal(count(mutate(next,admin,{type:"site.racks", changes:[{key:"blue:A5:13",visible:true}]})),73);
   const retired = {...makeResource("r04"),rack:"计算柜04"};
   assert.equal(liveLocation(retired,s.settings,admin),null);
-  assert.equal(liveLocation(retired,{...s.settings,excludedBlueRacks:[]},visitor),null);
-  for (const override of [{hidden:true},{deleted:true},{zone:"green" as const},{ip:""},{rack:"unknown"}])
+  assert.equal(liveLocation(retired,{...s.settings,excludedRacks:[]},visitor),null);
+  for (const override of [{hidden:true},{deleted:true},{ip:""}])
     assert.equal(liveLocation({...resources[0], ...override},s.settings,admin),null);
+});
+
+test("area scope isolates identical labels and keeps inactive racks manageable without unhiding machines", () => {
+  const admin: Actor = {...actor,role:"admin"};
+  const blue = {...makeResource("r1"),rack:"计算柜04"};
+  const green = {...makeResource("r2"),zone:"green" as const,family:"A3" as const,rack:"04"};
+  const hidden = {...makeResource("r3",true),rack:"计算柜03"};
+  const retired = {...makeResource("r4"),deleted:true,rack:"计算柜07"};
+  const s = {...emptyState(),resources:[blue,green,hidden,retired],groups,
+    bookings:[booking("g","r2",900,1400),booking("b","r1",900,1400)]};
+  const inventory = inventoryRacks(s.resources);
+  assert.equal(inventory.get("blue:A5:03")?.hidden,1);
+  assert.equal(inventory.get("blue:A5:07")?.count,0);
+  const ids = (state:State) => liveView(state,actor,"g1",now,1,[],[]).machines.map(m=>m.id);
+  assert.deepEqual(ids(s),["r2"]);
+  const updated = mutate(s,admin,{type:"site.racks",changes:[
+    {key:"blue:A5:04",visible:true},{key:"green:A3:04",visible:false},{key:"blue:A5:03",visible:true}]});
+  assert.deepEqual(ids(updated),["r1"]);
+  assert.deepEqual(serializePublic(updated,visitor,iso(1200),true).resources.map(r=>r.id),["r2","r4"]);
+  assert.deepEqual(updated.resources,s.resources);
 });
 
 test("ordinary availability stops at a same-group multi-node handoff and excludes currently dedicated machines", () =>{
@@ -184,10 +205,10 @@ test("live D1 query preserves inherited task sections while omitting unrelated h
       {id:"r1", snapshot:{at:now, expected:1, cards:[{state:"idle"}]}},
     ]);
     const original = await loadState(db);
-    const updated = mutate(original, {...actor,role:"admin"}, {type:"site.blueRacks",changes:[{rack:9,visible:false}]});
+    const updated = mutate(original, {...actor,role:"admin"}, {type:"site.racks",changes:[{key:"blue:A5:09",visible:false}]});
     await saveState(db,original,updated);
     const filtered = await loadCurrentUseState(db,null,null,iso(900));
-    assert.deepEqual(filtered.settings.excludedBlueRacks, (await loadState(db)).settings.excludedBlueRacks);
+    assert.deepEqual(filtered.settings.excludedRacks, (await loadState(db)).settings.excludedRacks);
     assert.deepEqual(await readFleetSnapshots(db,filtered,visitor), []);
     assert.deepEqual((await readLive(db,filtered,actor,url,now)).machines, []);
   } finally {

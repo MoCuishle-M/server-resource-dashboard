@@ -383,7 +383,10 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
       if (demo) {
         if (initial) {
           const query = new URLSearchParams(window.location.search);
-          if (query.has("meeting")) {
+          if (query.has("racks")) {
+            setS(meetingDemo(undefined, false, true));
+            setView("settings");
+          } else if (query.has("meeting")) {
             setS(meetingDemo(undefined, query.get("meeting") === "contact"));
             setView("weekly");
           } else setS(demoState(query.get("fleet") === "large"));

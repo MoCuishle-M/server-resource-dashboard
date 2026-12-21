@@ -17,7 +17,7 @@ import { shiftDate } from "./schedule";
 import { PLATFORM_GROUP_ID } from "./lingshu";
 import { weeklyExcelRange } from "./weekly-excel-plan";
 import { intakePoolOf, intakeSlots } from "./weekly-intake";
-import { blueRackNumber, excludedBlueRacks, excludedResourceIds, rackEnabled } from "./resource-policy";
+import { blueRackNumber, excludedRacks, excludedResourceIds, rackEnabled } from "./resource-policy";
 
 export function rackOf(r: Resource) {
   const blue = blueRackNumber(r);
@@ -144,7 +144,7 @@ export function meetingPool(s: State, p: WeeklyPlan) {
 }
 export const isReserved = (p: WeeklyPlan, r: Resource) => !!p.v2?.meeting?.reservedRacks.includes(rackOf(r));
 export const enabledReservedRacks = (s: State, p: WeeklyPlan) =>
-  (p.v2?.meeting?.reservedRacks ?? []).filter(rack => !excludedBlueRacks(s.settings).includes(Number(rack)));
+  (p.v2?.meeting?.reservedRacks ?? []).filter(rack => !excludedRacks(s.settings).includes("blue:A5:" + rack));
 
 export function blueRoutinePlanIds(s: State) {
   // A cancelled blue allocation is still a baseline. Do not revive an earlier owner.
@@ -214,7 +214,7 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
   const units = (id: string) => green ? cards.get(id) ?? 0 : 1;
   const capacityOf = (ids: Iterable<string>) => Array.from(ids).reduce((n, id) => n + units(id), 0);
   const pool = green
-    ? s.resources.filter(r => cards.has(r.id) && intakePoolOf(r) === poolId && r.status === "available")
+    ? s.resources.filter(r => cards.has(r.id) && rackEnabled(r, s.settings) && intakePoolOf(r) === poolId && r.status === "available")
     : meetingPool(s, p).filter((r) => !isReserved(p, r));
   const requests = new Map(s.requests.map((q) => [q.id, q]));
   const byMachine = new Map<string, Booking[]>();

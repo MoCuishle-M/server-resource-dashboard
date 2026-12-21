@@ -84,7 +84,7 @@ test("registered replacements are pending, and hidden or deleted hosts count onl
   const pending: Resource = { ...resource, id: "pending", name: "柜09-CPU1" };
   const green: Resource = { ...resource, id: "green", zone: "green" };
   const state = { resources: [resource, retired, deleted, pending, green], groups, bookings: [],
-    settings: { announcement:"", authorSignature:"", excludedBlueRacks: [] } };
+    settings: { announcement:"", authorSignature:"", excludedRacks: [] } };
   const latest = [resource, retired, deleted].map(host => ({
     resourceId: host.id, expected: 8, snapshot: { at: now, cards: [] },
   }));
@@ -111,7 +111,7 @@ test("rack filters apply before usage aggregation and leave the samples intact",
   const days: NpuDay[] = hosts.slice(0,2).map(r => ({resourceId:r.id,day,expected:8,samples:{540:[8,4,8,240]}}));
   const bookings = hosts.slice(0,2).map(r => ({...booking(r.id,"a",540,541),resourceId:r.id}));
   const run = (excludedBlueRacks: number[], scope?: "exclusive"|"shared-workday"|"shared-all") =>
-    analyzeUsage({resources:hosts,bookings,groups,settings:{announcement:"",authorSignature:"",excludedBlueRacks}},
+    analyzeUsage({resources:hosts,bookings,groups,settings:{announcement:"",authorSignature:"",excludedRacks:excludedBlueRacks.map(n => "blue:A5:"+n)}},
       days,[],usageRange(day,day,now),"a",resource.id,undefined,
       scope && {scope,routineBookingIds:new Set(scope === "exclusive" ? [] : bookings.map(b=>b.id))});
   for (const scope of [undefined,"exclusive","shared-workday","shared-all"] as const) {

@@ -90,7 +90,7 @@ test("rack switches prevent new assignments but preserve approved bookings and t
   const [first, second] = s.resources;
   Object.assign(first, {zone:"blue",rack:"计算柜13"});
   Object.assign(second, {zone:"green",rack:"计算柜13"});
-  const toggle = (visible: boolean) => apply(s, {type:"site.blueRacks",changes:[{rack:13,visible}]});
+  const toggle = (visible: boolean) => apply(s, {type:"site.racks",changes:[{key:"blue:A5:13",visible}]});
   s = request(s,[first.id,second.id]);
   s = apply(s,{type:"request.review",id:s.requests[0].id,approve:true});
   const booked = structuredClone(s.bookings);
@@ -112,7 +112,7 @@ test("blue cabinet04 is hidden only from visitors including mixed request detail
   let s = setup();
   s.resources[1] = { ...s.resources[1], zone: "blue", family: "A5", rack: "计算柜04" };
   assert.throws(() => request(s, s.resources.map(r => r.id)), /未启用/);
-  s = apply(s, { type: "site.blueRacks", changes: [{rack:4, visible:true}] });
+  s = apply(s, { type: "site.racks", changes: [{key:"blue:A5:04", visible:true}] });
   s = request(s, s.resources.map(r => r.id));
   s = apply(s, { type: "request.review", id: s.requests[0].id, approve: true });
   const visitor = { ...contact, role: "visitor" as const, userId: "", groupId: "" };

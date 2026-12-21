@@ -1,7 +1,7 @@
 import type { Actor, Resource, SiteSettings, State } from "./types";
 
 // Keep the retired 04 rack off on existing sites. New racks opt in automatically.
-export const excludedBlueRacks = (settings?: SiteSettings) => settings?.excludedBlueRacks ?? [4];
+export const excludedRacks = (settings?: SiteSettings) => settings?.excludedRacks ?? ["blue:A5:04"];
 
 export function blueRackNumber(resource: Pick<Resource, "zone" | "name" | "rack">) {
   if (resource.zone !== "blue" && (resource.zone || !resource.name.trim().startsWith("蓝区"))) return null;
@@ -12,9 +12,23 @@ export function blueRackNumber(resource: Pick<Resource, "zone" | "name" | "rack"
   return rack && Number.isSafeInteger(Number(rack[1])) ? Number(rack[1]) : null;
 }
 
+// Keep named racks such as 苏州超一 and C04-B03 distinct from numbered cabinets.
+export function rackInfo(r: Resource) {
+  const number = blueRackNumber(r);
+  const zone = r.zone || (number !== null ? "blue" : undefined);
+  if (!zone) return null;
+  const family = r.family || (zone === "blue" ? "A5" : r.name.match(/A[35]/i)?.[0].toUpperCase() || "");
+  const raw = r.rack?.trim() || "";
+  const digits = number !== null ? String(number) : raw.match(/^(?:计算柜|机柜|柜)?\s*(\d+)\s*柜?$/)?.[1];
+  const label = digits ? String(Number(digits)).padStart(2, "0") : raw || "未登记机柜";
+  const area = [zone === "blue" ? "蓝区" : "绿区", family].filter(Boolean).join(" ");
+  return { key: [zone, family, label].join(":"), area, label: digits ? label + "柜" : label,
+    title: area + " · " + (digits ? "柜 " + label : label) };
+}
+
 export function rackEnabled(resource: Resource, settings?: SiteSettings) {
-  const rack = blueRackNumber(resource);
-  return rack === null || !excludedBlueRacks(settings).includes(rack);
+  const rack = rackInfo(resource);
+  return !rack || !excludedRacks(settings).includes(rack.key);
 }
 
 export function excludedResourceIds(s: Pick<State, "resources" | "settings">) {
@@ -27,14 +41,21 @@ export function legacyPlanningResources(s: State) {
   return s.resources.map(r => rackEnabled(r, s.settings) ? r : { ...r, hidden: true });
 }
 
-export function blueRackCounts(resources: Resource[]) {
-  const counts = new Map<number, number>();
+export function inventoryRacks(resources: Resource[]) {
+  type Entry = NonNullable<ReturnType<typeof rackInfo>> & { count: number; hidden: number; unavailable: number };
+  const racks = new Map<string, Entry>();
   for (const resource of resources) {
-    if (resource.hidden || resource.deleted) continue;
-    const rack = blueRackNumber(resource);
-    if (rack !== null) counts.set(rack, (counts.get(rack) ?? 0) + 1);
+    const info = rackInfo(resource);
+    if (!info) continue;
+    const rack = racks.get(info.key) ?? { ...info, count: 0, hidden: 0, unavailable: 0 };
+    if (!resource.deleted) {
+      rack.count++;
+      if (resource.hidden) rack.hidden++;
+      else if (resource.status !== "available") rack.unavailable++;
+    }
+    racks.set(info.key, rack);
   }
-  return counts;
+  return racks;
 }
 
 export const resourceStatusLabels: Record<Resource["status"], string> = {

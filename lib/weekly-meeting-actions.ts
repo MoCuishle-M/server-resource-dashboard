@@ -60,7 +60,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       for (const entry of a.green) {
         const resource = s.resources.find(r => r.id === entry?.resourceId);
         const poolId = resource && intakePoolOf(resource);
-        if (!resource || !poolId || poolId === "blue-a5" || resource.status !== "available" ||
+        if (!resource || !rackEnabled(resource, s.settings) || !poolId || poolId === "blue-a5" || resource.status !== "available" ||
             green.some(m => m.resourceId === resource.id) || poolId !== entry.poolId)
           fail("请选择可用且不重复的绿区 A3 机器");
         if (!Number.isInteger(entry.cards) || entry.cards < 1 || entry.cards > 128) fail("可用卡数应为1至128的整数");

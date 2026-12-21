@@ -11,7 +11,7 @@ import type {
 import { lingshuStatusLabels, platformGroup, PLATFORM_GROUP_ID, resourceLingshuStatus } from "./lingshu";
 import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
-import { excludedBlueRacks, blueRackCounts, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
+import { excludedRacks, inventoryRacks, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
 import { protectedRange, reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
@@ -494,26 +494,28 @@ export function mutate(
       audit("批量换机", "booking", [...affectedBookingIds].join(","), `调整 ${moves.length} 条排期的机器${impact}${replaced}`, before, after);
       break;
     }
-    case "site.blueRacks": {
+    case "site.racks": {
       needAdmin();
-      const counts = blueRackCounts(s.resources);
+      const racks = inventoryRacks(s.resources);
       const changes = action.changes;
-      if (!Array.isArray(changes) || !changes.length || changes.length > counts.size) fail("请选择要调整的机柜");
-      const before = excludedBlueRacks(s.settings);
+      if (!Array.isArray(changes) || !changes.length || changes.length > racks.size) fail("请选择要调整的机柜");
+      const before = excludedRacks(s.settings);
       const excluded = new Set(before);
-      const changed = new Set<number>();
+      const changed = new Set<string>();
+      const summary: string[] = [];
       for (const change of changes) {
-        if (!counts.has(change?.rack) || typeof change.visible !== "boolean" || changed.has(change.rack))
+        const rack = racks.get(change?.key);
+        if (!rack || typeof change.visible !== "boolean" || changed.has(rack.key))
           fail("机柜选择无效，请刷新后重试");
-        changed.add(change.rack);
-        if (change.visible) excluded.delete(change.rack);
-        else excluded.add(change.rack);
+        changed.add(rack.key);
+        if (change.visible) excluded.delete(rack.key);
+        else excluded.add(rack.key);
+        summary.push((change.visible ? "启用" : "停用") + rack.title);
       }
-      const after = [...excluded].sort((a, b) => a - b);
-      s.settings.excludedBlueRacks = after;
-      audit("修改蓝区机柜范围", "settings", "main",
-        changes.map(({ rack, visible }) => (visible ? "启用" : "停用") + String(rack).padStart(2, "0") + "柜").join("、"),
-        { excludedBlueRacks: before }, { excludedBlueRacks: after });
+      const after = [...excluded].sort();
+      s.settings.excludedRacks = after;
+      audit("修改机柜范围", "settings", "main", summary.join("、"),
+        { excludedRacks: before }, { excludedRacks: after });
       break;
     }
     case "site.settings": {
@@ -1287,7 +1289,7 @@ export function serializePublic(
   const originalPlans = new Map(s.weeklyPlans.map(plan => [plan.id, plan]));
   const isDedicated = dedicatedBooking(s.requests);
   s = visibleResourceState(s, actor);
-  const visibleRacks = actor.role !== "admin" && s.settings.excludedBlueRacks ? blueRackCounts(s.resources) : null;
+  const visibleRacks = actor.role !== "admin" && s.settings.excludedRacks ? inventoryRacks(s.resources) : null;
   return {
     ...s,
     ...weekly,
@@ -1300,7 +1302,7 @@ export function serializePublic(
       ? { ...booking, dedicated: true as const } : booking),
     settings: actor.role === "admin" ? s.settings : {
       announcement: s.settings.announcement, authorSignature: s.settings.authorSignature,
-      ...(visibleRacks && { excludedBlueRacks: excludedBlueRacks(s.settings).filter(rack => visibleRacks.has(rack)) }),
+      ...(visibleRacks && { excludedRacks: excludedRacks(s.settings).filter(rack => visibleRacks.has(rack)) }),
     },
     invitations: actor.role === "admin" ? s.invitations : [],
     accounts:

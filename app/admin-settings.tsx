@@ -2,42 +2,60 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, Plus } from "lucide-react";
 import type { Action, PublicState } from "@/lib/types";
-import { excludedBlueRacks, blueRackCounts } from "@/lib/resource-policy";
+import { excludedRacks, inventoryRacks } from "@/lib/resource-policy";
 
 type SettingsProps = {
   state: PublicState; busy: boolean;
   onAction: (action: Action, message: string) => Promise<boolean>;
 };
 
-function BlueRackSettings({ state, busy, onAction }: SettingsProps) {
-  const [draft, setDraft] = useState<Record<number, boolean>>({});
-  const racks = [...blueRackCounts(state.resources)].sort(([a], [b]) => a - b);
-  const excluded = excludedBlueRacks(state.settings);
-  const saved = (rack: number) => !excluded.includes(rack);
-  const selected = (rack: number) => draft[rack] ?? saved(rack);
-  const visible = racks.filter(([rack]) => selected(rack));
-  const changes = racks.filter(([rack]) => selected(rack) !== saved(rack))
-    .map(([rack]) => ({ rack, visible: selected(rack) }));
-  return <section className="panel" aria-label="蓝区机柜范围">
-    <div className="section-heading"><div><h2>蓝区机柜范围</h2>
-      <p>用于资源总览、使用排期、资源申请、周会分配和 NPU 使用分析。新增机柜默认启用。</p>
+function RackSettings({ state, busy, onAction }: SettingsProps) {
+  const [draft, setDraft] = useState<Record<string, boolean>>({});
+  const racks = [...inventoryRacks(state.resources).values()].sort((a, b) =>
+    a.key.localeCompare(b.key, "en", { numeric: true }));
+  const excluded = excludedRacks(state.settings);
+  const saved = (key: string) => !excluded.includes(key);
+  const selected = (key: string) => draft[key] ?? saved(key);
+  const visible = racks.filter(r => selected(r.key));
+  const changes = racks.filter(r => selected(r.key) !== saved(r.key))
+    .map(({ key }) => ({ key, visible: selected(key) }));
+  const toggle = (items: typeof racks, checked: boolean) =>
+    setDraft(prev => ({ ...prev, ...Object.fromEntries(items.map(r => [r.key, checked])) }));
+  return <section className="panel" aria-label="机柜范围">
+    <div className="section-heading"><div><h2>机柜范围</h2>
+      <p>用于总览、排期、申请、周会分配和 NPU 使用分析。新增机柜默认启用。</p>
     </div></div>
     <form className="settings-form" onSubmit={async e => {
       e.preventDefault();
-      if (changes.length && await onAction({ type: "site.blueRacks", changes }, "机柜范围已保存")) setDraft({});
+      if (changes.length && await onAction({ type: "site.racks", changes }, "机柜范围已保存")) setDraft({});
     }}>
       <div className="live-rack-toolbar">
-        <strong>已选 {visible.length} / {racks.length} 柜 · {visible.reduce((sum, [, count]) => sum + count, 0)} 台</strong>
+        <strong>已选 {visible.length} / {racks.length} 柜 · {visible.reduce((sum, r) => sum + r.count, 0)} 台</strong>
         <button type="button" className="text-button" disabled={busy || visible.length === racks.length}
-          onClick={() => setDraft(Object.fromEntries(racks.map(([rack]) => [rack, true])))}>全选</button>
+          onClick={() => toggle(racks, true)}>全选</button>
       </div>
-      <div className="live-rack-options">
-        {racks.map(([rack, count]) => <label key={rack}>
-          <input type="checkbox" checked={selected(rack)} disabled={busy}
-            onChange={e => setDraft({ ...draft, [rack]: e.target.checked })} />
-          {String(rack).padStart(2, "0")}柜 <span>{count} 台</span>
-        </label>)}
-      </div>
+      {[...new Set(racks.map(r => r.area))].map(area => {
+        const items = racks.filter(r => r.area === area);
+        const count = items.filter(r => selected(r.key)).length;
+        const all = count === items.length;
+        return <div role="group" aria-label={area} key={area} className="rack-area">
+          <div className="live-rack-toolbar">
+            <strong>{area}</strong><small>{count} / {items.length} 柜</small>
+            <button type="button" className="text-button" disabled={busy} onClick={() => toggle(items, !all)}>
+              {all ? "取消本区全选" : "全选本区"}
+            </button>
+          </div>
+          <div className="live-rack-options">
+            {items.map(({ key, label, count, hidden, unavailable }) => <label key={key}>
+              <input type="checkbox" checked={selected(key)} disabled={busy}
+                onChange={e => setDraft({ ...draft, [key]: e.target.checked })} />
+              <b>{label}</b><span>{count ? count + " 台" : "仅历史"}</span>
+              {!!(hidden || unavailable) && <small>{[hidden && (hidden === count ? "全部隐藏" : hidden + " 台隐藏"),
+                unavailable && (unavailable === count ? "全部不可用" : unavailable + " 台不可用")].filter(Boolean).join(" · ")}</small>}
+            </label>)}
+          </div>
+        </div>;
+      })}
       {changes.some(change => !change.visible) && <small className="orange-text">取消勾选会排除该柜的历史统计，已有预约和采样记录仍保留。</small>}
       <div className="settings-submit"><button className="button primary" disabled={busy || !changes.length}>保存机柜范围</button></div>
     </form>
@@ -63,7 +81,7 @@ export default function AdminSettings({ state, busy, onAction }: SettingsProps) 
         <div className="settings-submit"><button className="button primary" disabled={busy || !dirty}>保存公告与签名</button></div>
       </form>
     </section>
-    <BlueRackSettings state={state} busy={busy} onAction={onAction} />
+    <RackSettings state={state} busy={busy} onAction={onAction} />
     <section className="panel">
       <div className="section-heading"><div><h2><ShieldCheck size={18} />管理员管理</h2><p>现有管理员可邀请或授权新管理员，权限覆盖资源、审批及网站设置。</p></div></div>
       <form className="settings-form admin-invite-form" onSubmit={async e => {

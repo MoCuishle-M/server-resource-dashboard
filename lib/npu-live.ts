@@ -1,7 +1,7 @@
 import { DomainError } from "./domain";
 import { dedicatedBooking, layoutGroupAvailability, shiftDate } from "./schedule";
 import { minuteMs, type NpuCard, type NpuDay, type NpuLatest } from "./npu-usage";
-import { canViewNpuFleet, canViewNpuUsage, excludedBlueRacks, isResourceHidden, blueRackNumber } from "./resource-policy";
+import { canViewNpuFleet, canViewNpuUsage, excludedRacks, isResourceHidden, rackInfo, blueRackNumber } from "./resource-policy";
 import type { Actor, Booking, Resource, State } from "./types";
 
 const date = (at: number) => new Date(at + 8 * 60 * minuteMs).toISOString().slice(0, 10);
@@ -14,10 +14,10 @@ export const allLiveGroups = "all";
 export function liveLocation(resource: Resource, settings: State["settings"], actor: Actor, view: "fleet" | "current" = "fleet") {
   // Only admins checking a group's current assignments can see hidden resources.
   if (resource.deleted || !resource.ip.trim() || (view === "fleet" && resource.hidden)) return null;
-  const rack = blueRackNumber(resource);
-  if (rack === null || excludedBlueRacks(settings).includes(rack) || isResourceHidden(resource, actor)) return null;
+  const info = rackInfo(resource);
+  if (!info || excludedRacks(settings).includes(info.key) || isResourceHidden(resource, actor)) return null;
   const slot = Number(resource.name.match(/(?:CPU|节点)\s*[-_]?\s*(\d+)\s*$/i)?.[1]) || null;
-  return {rack, slot};
+  return {rack: blueRackNumber(resource), rackKey: info.key, rackTitle: info.title, slot};
 }
 
 type Window = { start: number; end: number };
@@ -71,7 +71,7 @@ function liveCandidates(state: Pick<State, "resources" | "bookings" | "requests"
     return [{resource, ...location, until: Math.min(...allocations.map(a => a.until)),
       groupNames: allocations.map(a => a.name), shared: currentGroups.size > 1,
       windows: unionWindows(allocations.flatMap(a => a.windows))}];
-  }).sort((a, b) => a.rack - b.rack || (a.slot ?? Infinity) - (b.slot ?? Infinity) ||
+  }).sort((a, b) => a.rackKey.localeCompare(b.rackKey, "en", {numeric:true}) || (a.slot ?? Infinity) - (b.slot ?? Infinity) ||
     a.resource.ip.localeCompare(b.resource.ip, undefined, {numeric: true}));
 }
 
@@ -132,13 +132,13 @@ export function liveView(state: State, actor: Actor, groupId: string, now: numbe
 function buildLiveView(candidates: ReturnType<typeof liveCandidates>, groups: LiveGroup[], group: string,
                        now: number, hours: number, days: NpuDay[], latest: NpuLatest[], showUsage: boolean) {
   const latestById = new Map(latest.map(row => [row.resourceId, row]));
-  const machines = candidates.map(({resource, rack, slot, until, groupNames, shared, windows}) => {
+  const machines = candidates.map(({resource, rack, rackTitle, slot, until, groupNames, shared, windows}) => {
     const snap = latestById.get(resource.id);
     const history = days.filter(d => d.resourceId === resource.id);
     const expected = Math.max(snap?.expected ?? 0, ...history.map(d => d.expected));
     const { sampledAt, fresh, cards, idle, faults, status } = readLiveCards(snap?.snapshot, expected, now);
     const reason = !fresh ? sampledAt === null ? "暂无线上样本" : "样本已过期" : status === "uncertain" ? "有卡异常或缺测" : "";
-    return {id: resource.id, ip: resource.ip, rack, slot, until, groupNames, shared, sampledAt, expected,
+    return {id: resource.id, ip: resource.ip, rack, rackTitle, slot, until, groupNames, shared, sampledAt, expected,
       cards, idle, faults, status, reason, ...(showUsage ? liveHistory(history, windows, now, hours) : {})};
   });
   return {groups, group, now, hours, machines};
@@ -153,13 +153,13 @@ export async function readLive(db: D1Database, state: State, actor: Actor, url: 
   const ids = candidates.map(row => row.resource.id);
   const showUsage = canViewNpuUsage(actor);
   if (!ids.length) return buildLiveView(candidates, groups, group, now, hours, [], [], showUsage);
-  const params = ids.map(() => "?").join(",");
+  const params = JSON.stringify(ids);
   const [days, latest] = await Promise.all([
-    showUsage ? db.prepare(`SELECT resource_id, day, expected, samples FROM npu_days WHERE id >= ? AND id < ? AND resource_id IN (${params})`)
-      .bind(date(since)+"/", shiftDate(date(now),1)+"/", ...ids)
+    showUsage ? db.prepare(`SELECT resource_id, day, expected, samples FROM npu_days WHERE id >= ? AND id < ? AND resource_id IN (SELECT value FROM json_each(?))`)
+      .bind(date(since)+"/", shiftDate(date(now),1)+"/", params)
       .all<{resource_id: string; day: string; expected: number; samples: string}>() : {results: []},
-    db.prepare(`SELECT resource_id, expected, sampled_at, cards FROM npu_latest WHERE resource_id IN (${params})`)
-      .bind(...ids).all<{resource_id: string; expected: number; sampled_at: number; cards: string}>(),
+    db.prepare(`SELECT resource_id, expected, sampled_at, cards FROM npu_latest WHERE resource_id IN (SELECT value FROM json_each(?))`)
+      .bind(params).all<{resource_id: string; expected: number; sampled_at: number; cards: string}>(),
   ]);
   return buildLiveView(candidates, groups, group, now, hours, days.results.map(r => ({resourceId: r.resource_id, day: r.day, expected: r.expected, samples: JSON.parse(r.samples)})),
     latest.results.map(r => ({resourceId: r.resource_id, expected: r.expected, snapshot: {at: r.sampled_at, cards: JSON.parse(r.cards) as NpuCard[]}})), showUsage);
