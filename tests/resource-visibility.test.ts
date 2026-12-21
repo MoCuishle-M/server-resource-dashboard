@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyState, mutate, serializePublic, groupUsage, currentResourceUsage } from "../lib/domain";
 import { importRows } from "../lib/csv";
+import { rackEnabled } from "../lib/resource-policy";
 import type { Actor, State } from "../lib/types";
 
 const now = "2026-10-21T00:00:00.000Z";
@@ -108,7 +109,7 @@ test("rack switches prevent new assignments but preserve approved bookings and t
   assert.deepEqual(groupUsage(s,"g1",clock),{count:2,hours:2});
 });
 
-test("blue cabinet04 is hidden only from visitors including mixed request details", () => {
+test("blue cabinet04 uses site scope for every role, including mixed requests", () => {
   let s = setup();
   s.resources[1] = { ...s.resources[1], zone: "blue", family: "A5", rack: "计算柜04" };
   assert.throws(() => request(s, s.resources.map(r => r.id)), /未启用/);
@@ -116,13 +117,18 @@ test("blue cabinet04 is hidden only from visitors including mixed request detail
   s = request(s, s.resources.map(r => r.id));
   s = apply(s, { type: "request.review", id: s.requests[0].id, approve: true });
   const visitor = { ...contact, role: "visitor" as const, userId: "", groupId: "" };
-  const visible = serializePublic(s, visitor, now, true);
-  assert.equal(visible.resources.length, 1);
-  assert.equal(visible.requests.length, 0);
-  assert.equal(visible.bookings.length, 1);
-  assert(!JSON.stringify(visible).includes(s.resources[1].id));
-  for (const actor of [admin, contact, { ...contact, role: "member" as const }])
-    assert.equal(serializePublic(s, actor, now, true).resources.length, 2);
-  s.resources[1].zone = "green";
-  assert.equal(serializePublic(s, visitor, now, true).resources.length, 2);
+  const enabled = (state: State, actor: Actor) => {
+    const visible = serializePublic(state, actor, now, true);
+    return visible.resources.filter(r => rackEnabled(r, visible.settings)).map(r => r.id);
+  };
+  const roles: Actor[] = [visitor, admin, contact, { ...contact, role: "member" }];
+  for (const actor of roles) {
+    assert.deepEqual(enabled(s, actor), s.resources.map(r => r.id));
+    const visible = serializePublic(s, actor, now, true);
+    assert.equal(visible.requests.length, 1);
+    assert.equal(visible.bookings.length, 2);
+  }
+  const disabled = apply(s, { type: "site.racks", changes: [{key:"blue:A5:04", visible:false}] });
+  for (const actor of roles) assert.deepEqual(enabled(disabled, actor), [s.resources[0].id]);
+  assert.deepEqual(disabled.bookings, s.bookings);
 });

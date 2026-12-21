@@ -293,6 +293,21 @@ try {
   await demo.getByRole("button",{name:"分配范围",exact:true}).click();
   await expect(demo.getByLabel("柜 13 用途")).toBeVisible();
   await expect(demo.locator(".wm-green")).toHaveCount(0);
+  await demo.goto(base + "/demo?racks");
+  const demoRole = demo.getByLabel("演示角色");
+  await overview.click();
+  await demoRole.selectOption("visitor");
+  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 柜 04/})).toHaveCount(0);
+  await demoRole.selectOption("admin");
+  await settings.click();
+  await blue.getByRole("checkbox", {name:/04柜/}).check();
+  await save.click();
+  await overview.click();
+  await demoRole.selectOption("visitor");
+  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 柜 04/})).toBeVisible();
+  await schedule.click();
+  await demo.getByLabel("搜索排期资源").fill("192.0.2.81");
+  await expect(demo.getByRole("button", {name:"查看服务器 192.0.2.81 详情"})).toBeVisible();
   await demo.close();
   console.log("Live access, handoff, cache countdown, clock skew, chart gap markers and visitor cabinet visibility passed.");
 } finally {

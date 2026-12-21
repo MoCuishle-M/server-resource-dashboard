@@ -72,7 +72,7 @@ export function canViewNpuFleet(actor: Pick<Actor, "role">) {
 
 export function isResourceHidden(r: Resource, actor: Pick<Actor, "role">) {
   if (actor.role === "admin") return false;
-  return !!r.hidden || (actor.role === "visitor" && r.zone === "blue" && r.rack === "计算柜04");
+  return !!r.hidden;
 }
 
 /** Apply before serializing, including action responses and demo role changes. */

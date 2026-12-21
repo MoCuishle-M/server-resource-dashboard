@@ -126,6 +126,23 @@ test("rack filters apply before usage aggregation and leave the samples intact",
   }
 });
 
+test("new cabinets 13 through 16 participate in utilization and group aggregates", () => {
+  const hosts = [13, 14, 15, 16].map(rack => ({ ...resource, id: "r" + rack, rack: "计算柜" + rack }));
+  const days: NpuDay[] = hosts.map(r => ({ resourceId: r.id, day, expected: 8, samples: { 540: [8, 4, 8, 240] } }));
+  const bookings = hosts.map(r => ({ ...booking(r.id, "a", 540, 541), resourceId: r.id }));
+  const run = (excludedRacks: string[]) => analyzeUsage({
+    resources: hosts, bookings, groups, settings: { announcement: "", authorSignature: "", excludedRacks },
+  }, days, [], usageRange(day, day, now));
+  const enabled = run([]);
+  assert.deepEqual(enabled.machines.map(r => r.id).sort(), hosts.map(r => r.id));
+  assert.equal(enabled.fleet.observed, 32);
+  assert.equal(enabled.groups[0].observed, 32);
+  const limited = run(["blue:A5:16"]);
+  assert.deepEqual(limited.machines.map(r => r.id).sort(), ["r13", "r14", "r15"]);
+  assert.equal(limited.fleet.observed, 24);
+  assert.equal(limited.groups[0].observed, 24);
+});
+
 test("the machine ranking excludes blue rack 04 labels, including older records without a rack field", () => {
   for (const rack of ["04", "计算柜04", "机柜 04", "B04"]) {
     assert.equal(isBlueRack04({ ...resource, rack }), true);

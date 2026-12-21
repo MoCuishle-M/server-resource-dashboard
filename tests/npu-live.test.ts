@@ -64,7 +64,7 @@ test("dynamic rack visibility includes new inventory but preserves reservations 
   assert.equal(count(mutate(next,admin,{type:"site.racks", changes:[{key:"blue:A5:13",visible:true}]})),73);
   const retired = {...makeResource("r04"),rack:"计算柜04"};
   assert.equal(liveLocation(retired,s.settings,admin),null);
-  assert.equal(liveLocation(retired,{...s.settings,excludedRacks:[]},visitor),null);
+  assert.equal(liveLocation(retired,{...s.settings,excludedRacks:[]},visitor)?.rackKey,"blue:A5:04");
   for (const override of [{hidden:true},{deleted:true},{ip:""}])
     assert.equal(liveLocation({...resources[0], ...override},s.settings,admin),null);
 });
@@ -85,7 +85,7 @@ test("area scope isolates identical labels and keeps inactive racks manageable w
   const updated = mutate(s,admin,{type:"site.racks",changes:[
     {key:"blue:A5:04",visible:true},{key:"green:A3:04",visible:false},{key:"blue:A5:03",visible:true}]});
   assert.deepEqual(ids(updated),["r1"]);
-  assert.deepEqual(serializePublic(updated,visitor,iso(1200),true).resources.map(r=>r.id),["r2","r4"]);
+  assert.deepEqual(serializePublic(updated,visitor,iso(1200),true).resources.map(r=>r.id),["r1","r2","r4"]);
   assert.deepEqual(updated.resources,s.resources);
 });
 
