@@ -15,9 +15,9 @@ export async function GET(request: Request) {
       if (!env.DB) throw new DomainError(503, "数据库尚未连接");
       const targets = (params.get("targets") ?? "").split(",").filter(Boolean);
       if (targets.length > 512 || targets.some(id => id.length > 120)) throw new DomainError(400, "同步主机列表无效");
-      return response(serverScheduleProjection(await loadState(env.DB), targets, new Date().toISOString()));
+      return response(serverScheduleProjection(await loadState(env.DB, () => "none"), targets, new Date().toISOString()));
     }
-    const { s, actor, db } = await context();
+    const { s, actor, db } = await context({ includeAudits: false });
     if (actor.role !== "admin") throw new DomainError(403, "只有管理员可以查看同步回执");
     const plan = s.weeklyPlans.find(p => p.id === params.get("planId"));
     if (!plan) throw new DomainError(404, "周计划不存在");
@@ -34,6 +34,6 @@ export async function POST(request: Request) {
     if (raw.length > 400000) throw new DomainError(413, "同步回执过长");
     let body: unknown;
     try { body = JSON.parse(raw); } catch { throw new DomainError(400, "同步回执格式错误"); }
-    return response(await saveServerScheduleReceipts(env.DB, await loadState(env.DB), body, new Date().toISOString()));
+    return response(await saveServerScheduleReceipts(env.DB, await loadState(env.DB, () => "none"), body, new Date().toISOString()));
   } catch (error) { return errorResponse(error); }
 }

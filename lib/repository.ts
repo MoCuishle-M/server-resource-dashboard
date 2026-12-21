@@ -8,30 +8,75 @@ const tables = [
   "accounts",
   "requests",
   "bookings",
-  "audits",
   "invitations",
+  "audits",
   "weeklyPlans",
   "weeklyDemands",
 ] as const;
 const tableName = (name: typeof tables[number]) => (name === "invitations" ? "admin_invitations" : name === "weeklyPlans" ? "weekly_plans" : name === "weeklyDemands" ? "weekly_demands" : name);
-export async function loadState(db: D1Database): Promise<State> {
-  const results = await db.batch([
-    db.prepare("SELECT revision FROM meta WHERE id='main'"),
-    ...tables.map((t) => db.prepare(`SELECT payload FROM ${tableName(t)}`)),
-    db.prepare("SELECT payload FROM site_settings WHERE id='main'"),
-  ]);
-  const s = emptyState();
-  s.revision =
-    (results[0].results[0] as { revision?: number } | undefined)?.revision ?? 0;
-  tables.forEach((t, i) => {
-    const rows = results[i + 1].results as { payload: string }[];
-    if (rows.length || t !== "groups")
-      (s[t] as unknown[]) = rows.map((r) => JSON.parse(r.payload));
-  });
+const statePageRows = 2048;
+const statePageBytes = 8 * 1024 * 1024;
+type StateRow = { rowid: number; payload: string; candidate_count: number };
+export type AuditAccess = "full" | "summary" | "none";
+
+async function loadTable(db: D1Database, table: typeof tables[number], auditAccess: AuditAccess): Promise<unknown[]> {
+  const name = tableName(table);
+  const summary = table === "audits" && auditAccess === "summary";
+  const payload = summary ? "json_remove(payload, '$.before', '$.after', '$.actorId')" : "payload";
+  const visibility = summary ? "AND COALESCE(json_extract(payload, '$.entityType'), '') NOT IN ('account', 'weekly')" : "";
+  const records: unknown[] = [];
+  let cursor = 0;
+  while (true) {
+    // Size the page in SQLite before sending it across the D1 RPC boundary.
+    const page = await db.prepare(`
+      WITH candidates AS (
+        SELECT rowid, length(CAST(${payload} AS BLOB)) AS size
+        FROM ${name} WHERE rowid > ? ${visibility} ORDER BY rowid LIMIT ?
+      ), sized AS (
+        SELECT rowid, SUM(size) OVER (ORDER BY rowid) AS bytes,
+          COUNT(*) OVER () AS candidate_count FROM candidates
+      )
+      SELECT sized.rowid, ${payload} AS payload, sized.candidate_count
+      FROM sized JOIN ${name} AS stored ON stored.rowid = sized.rowid
+      WHERE sized.bytes <= ? ORDER BY sized.rowid
+    `).bind(cursor, statePageRows, statePageBytes).all<StateRow>();
+    const rows = page.results;
+    if (!rows.length) return records;
+    for (const row of rows) records.push(JSON.parse(row.payload));
+    if (rows.length === rows[0].candidate_count && rows.length < statePageRows) return records;
+    cursor = rows[rows.length - 1].rowid;
+  }
+}
+
+async function readRevision(db: D1Database): Promise<number> {
+  return (await db.prepare("SELECT revision FROM meta WHERE id='main'").first<number>("revision")) ?? 0;
+}
+
+export async function loadState(
+  db: D1Database,
+  auditAccessFor: (state: State) => AuditAccess = () => "full",
+): Promise<State> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const s = emptyState();
+    s.revision = await readRevision(db);
+    for (const table of tables) {
+      const auditAccess = table === "audits" ? auditAccessFor(s) : "full";
+      if (auditAccess === "none") continue;
+      const records = await loadTable(db, table, auditAccess);
+      if (records.length || table !== "groups") (s[table] as unknown[]) = records;
+    }
+    const settings = await db.prepare("SELECT payload FROM site_settings WHERE id='main'").first<string>("payload");
+    // Every state write updates the revision in the same batch as its data.
+    if (await readRevision(db) !== s.revision) continue;
+    return normalizeState(s, settings);
+  }
+  throw new DomainError(409, "数据刚刚发生变化，请刷新后重试");
+}
+
+function normalizeState(s: State, settings: string | null): State {
   if (!s.groups.some(g => g.id === PLATFORM_GROUP_ID)) s.groups.push(platformGroup());
   s.groups = currentGroupContacts(s);
-  const settingsRow = results[tables.length + 1].results[0] as { payload: string } | undefined;
-  if (settingsRow) s.settings = { ...s.settings, ...JSON.parse(settingsRow.payload) };
+  if (settings) s.settings = { ...s.settings, ...JSON.parse(settings) };
   s.resources = s.resources.map((r) => ({
     ...r,
     sharingMode: r.sharingMode ?? "exclusive",

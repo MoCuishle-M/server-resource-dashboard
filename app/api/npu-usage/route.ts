@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
-    const { actor, db, s } = await context();
+    const { actor, db, s } = await context({ includeAudits: false });
     return Response.json(await readUsage(db, s, actor, new URL(request.url), Date.now()), {
       headers: { "Cache-Control": "no-store" },
     });
