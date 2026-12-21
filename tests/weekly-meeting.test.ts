@@ -8,6 +8,8 @@ import { activeBookings, approvalConflicts, mutate, serializePublic } from "../l
 import { bookingAvailability, requestPriorityPreview } from "../lib/priority";
 import { serverScheduleProjection } from "../lib/server-schedule-sync";
 import { meetingDemo } from "../lib/meeting-demo";
+import { fragmentedWeek } from "./fragmented-week";
+import { compactRacks } from "../lib/compact-racks";
 import { currentWeeklyWindowRules, rackKey } from "../lib/weekly-excel-plan";
 import {
   canStartMeeting,
@@ -37,6 +39,154 @@ const day = (s: State) => {
   return act(ready, "publish", { section: "day", reviewedRevision: ready.revision });
 };
 const preview = (s: State) => meetingMulti(s, current(s), now);
+
+test("a 16-host draft reunites two full racks and moves both overnight slots atomically", () => {
+  const s = fragmentedWeek(now);
+  const before = structuredClone(s);
+  const moves = compactRacks(s, current(s), now);
+  assert.deepEqual(s, before);
+  assert.equal(moves.length, 7 + 4 * 2);
+  assert.ok(!moves.some(m => m.resourceId === "server-02-7" || m.resourceId.startsWith("server-12-")));
+  const result = mutate(s, demoAdmin, { type: "schedule.move", moves, draftRevision: s.revision }, now);
+  assert.equal(result.revision, s.revision + 1);
+  assert.deepEqual(compactRacks(result, current(result), now), []);
+  const slots = multi(result).published!.allocations;
+  const overnight = slots.filter(x => x.resourceIds.length === 4);
+  assert.equal(overnight.length, 2);
+  assert.deepEqual(overnight[0].resourceIds.toSorted(), overnight[1].resourceIds.toSorted());
+  assert.ok(overnight[0].resourceIds.every(id => id.startsWith("server-02-")));
+  const big = slots.find(x => x.resourceIds.length === 16)!;
+  assert.equal(big.resourceIds.filter(id => id.startsWith("server-09-")).length, 8);
+  assert.equal(big.resourceIds.filter(id => id.startsWith("server-11-")).length, 8);
+  for (const old of s.bookings) {
+    const updated = result.bookings.find(b => b.id === old.id)!;
+    assert.deepEqual([updated.groupId, updated.startAt, updated.endAt, updated.priority],
+      [old.groupId, old.startAt, old.endAt, old.priority]);
+  }
+});
+
+test("a fault on a source host permits evacuation but never placement on that host", () => {
+  const s = fragmentedWeek(now);
+  const failed = s.resources.find(r => r.id === "server-02-0")!;
+  failed.status = "fault";
+  const moves = compactRacks(s, current(s), now);
+  assert.equal(moves.length, 15);
+  assert.ok(moves.every(m => m.resourceId !== failed.id));
+  const result = mutate(s, demoAdmin, { type: "schedule.move", moves, draftRevision: s.revision }, now);
+  assert.ok(!result.bookings.some(b => b.resourceId === failed.id && b.status === "scheduled"));
+  assert.equal(multi(result).published!.allocations.find(a => a.resourceIds.length === 16)!
+    .resourceIds.filter(id => id.startsWith("server-11-")).length, 8);
+});
+
+for (const size of [9, 15]) test(`a simultaneous ${size}-host job can move intact to free two racks`, () => {
+  const s = meetingDemo(now);
+  current(s).resourceIds!.push(...s.resources.filter(r => r.rack === "计算柜01").map(r => r.id));
+  // In the 9-host case the only remaining space is 7 + 2, not 8 + 1.
+  if (size === 9) for (const r of s.resources) {
+    if (/^server-(09-7|11-[2-7])$/.test(r.id)) r.status = "fault";
+  }
+  const [big, other] = multi(s).demands;
+  Object.assign(big, { desired: 16, high: true });
+  Object.assign(other, { desired: size, high: false, slotIds: [...big.slotIds], continuous: false });
+  multi(s).demands = [big, other];
+  const live = publish(s, [big.id, other.id]);
+  // Exchange five hosts between the two jobs, leaving both fragmented.
+  const swap = live.bookings.filter(b => /^server-(02|09)-[0-4]$/.test(b.resourceId)).map(b => ({
+    bookingId: b.id, resourceId: b.resourceId.replace(/-(02|09)-/, tag => tag === "-02-" ? "-09-" : "-02-"),
+  }));
+  assert.equal(swap.length, 10);
+  const split = mutate(live, demoAdmin, { type: "schedule.move", moves: swap, draftRevision: live.revision }, now);
+  const moves = compactRacks(split, current(split), now);
+  assert.ok(moves.length > 0 && moves.length <= 10);
+  const result = mutate(split, demoAdmin, { type: "schedule.move", moves, draftRevision: split.revision }, now);
+  const slots = multi(result).published!.allocations;
+  assert.deepEqual(slots.map(a => a.resourceIds.length).sort((a, b) => a - b), [size, 16]);
+  assert.equal(new Set(slots.flatMap(a => a.resourceIds)).size, size + 16);
+  const hosts = slots.find(a => a.resourceIds.length === 16)!.resourceIds;
+  assert.equal(new Set(hosts.map(id => id.split("-")[1])).size, 2);
+});
+
+test("compacting a 16-host job can leave the linked 15-host job on 6 + 5 + 4", () => {
+  const s = meetingDemo(now);
+  current(s).resourceIds!.push(...s.resources.filter(r => r.rack === "计算柜01").map(r => r.id));
+  for (const r of s.resources) {
+    if (r.rack === "计算柜09" && /-[67]$/.test(r.id)) r.status = "fault";
+    if (r.rack === "计算柜11" && /-[567]$/.test(r.id)) r.status = "fault";
+  }
+  for (let i = 0; i < 4; i++) {
+    const id = "extra-" + i;
+    s.resources.push({ ...s.resources[i], id, rack: "计算柜13", name: "13柜CPU" + i, ip: "192.0.2." + (80 + i) });
+    current(s).resourceIds!.push(id);
+  }
+  const [big, other] = multi(s).demands;
+  Object.assign(big, { desired: 16, high: true });
+  Object.assign(other, { desired: 15, high: false, slotIds: [...big.slotIds], continuous: false });
+  multi(s).demands = [big, other];
+  const live = publish(s, [big.id, other.id]);
+  const swap = ["server-02-0", "extra-0"].map((id, i, ids) => ({
+    bookingId: live.bookings.find(b => b.resourceId === id)!.id, resourceId: ids[1 - i],
+  }));
+  const split = mutate(live, demoAdmin, { type: "schedule.move", moves: swap, draftRevision: live.revision }, now);
+  const moves = compactRacks(split, current(split), now);
+  assert.equal(moves.length, 2);
+  const result = mutate(split, demoAdmin, { type: "schedule.move", moves, draftRevision: split.revision }, now);
+  const assignments = (state: State) => multi(state).published!.allocations.map(a => a.resourceIds.toSorted());
+  assert.deepEqual(assignments(result), assignments(live));
+});
+
+test("a cross-room 16-host publication reunites in one room after a failed node recovers", () => {
+  const s = meetingDemo(now);
+  const [big] = multi(s).demands;
+  big.desired = 16;
+  multi(s).demands = [big];
+  for (const r of s.resources) {
+    if (r.rack === "计算柜11") r.location = "另一机房";
+    if (r.id === "server-09-7" || r.id === "server-02-7") r.status = "fault";
+  }
+  const distribution = (state: State) => ["02", "09", "11"].map(rack =>
+    multi(state).published!.allocations[0].resourceIds.filter(id => id.startsWith("server-" + rack + "-")).length);
+  const split = publish(s, [big.id]);
+  assert.deepEqual(distribution(split), [7, 1, 8]);
+  split.resources.find(r => r.id === "server-09-7")!.status = "available";
+  split.resources.find(r => r.id === "server-02-7")!.status = "available";
+  const moves = compactRacks(split, current(split), now);
+  assert.equal(moves.length, 8);
+  const result = mutate(split, demoAdmin, { type: "schedule.move", moves, draftRevision: split.revision }, now);
+  assert.deepEqual(distribution(result), [8, 8, 0]);
+});
+
+test("a partial cabinet in another room does not inflate the capacity of a full cabinet with the same number", () => {
+  const s = meetingDemo(now);
+  const [big] = multi(s).demands;
+  big.desired = 16;
+  multi(s).demands = [big];
+  for (const r of s.resources) {
+    if (r.rack === "计算柜02") {
+      r.rack = "09柜";
+      r.location = "另一机房";
+      if (r.id.endsWith("-7")) r.status = "fault";
+    }
+    if (r.id === "server-09-0") r.rack = "柜9";
+  }
+  const ids = preview(s).assignments.get(big.id)!;
+  assert.equal(ids.length, 16);
+  assert.ok(ids.every(id => /^server-(09|11)-/.test(id)));
+  // Once both rooms have a full 09, only the original room has a second full rack.
+  s.resources.find(r => r.id === "server-02-7")!.status = "available";
+  assert.deepEqual(preview(s).assignments.get(big.id), ids);
+});
+
+test("rack suggestions skip blocked targets, incomplete tasks and started runs", () => {
+  const s = fragmentedWeek(now);
+  const propose = (x: State, clock = now) => compactRacks(x, current(x), clock);
+  const blocked = structuredClone(s);
+  blocked.resources.find(r => r.id === "server-11-6")!.status = "fault";
+  assert.deepEqual(propose(blocked), []);
+  const partial = structuredClone(s);
+  partial.bookings.find(b => b.resourceId === "server-09-0")!.status = "cancelled";
+  assert.deepEqual(propose(partial), []);
+  assert.deepEqual(propose(s, s.bookings[0].startAt), []);
+});
 const move = (s: State, bookingId: string, resourceId: string) =>
   mutate(s, demoAdmin, { type: "schedule.move", moves: [{ bookingId, resourceId }], draftRevision: s.revision }, now);
 const reassign = (s: State, requestId: string, groupId: string) =>

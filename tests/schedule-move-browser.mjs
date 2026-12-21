@@ -3,11 +3,11 @@ import { chromium, expect } from "playwright/test";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:5173";
 const bundled = await build({
-  stdin: { contents: 'export { demoState, demoAdmin } from "./lib/demo"; export { mutate, serializePublic } from "./lib/domain";',
+  stdin: { contents: 'export { demoState, demoAdmin } from "./lib/demo"; export { mutate, serializePublic } from "./lib/domain"; export { fragmentedWeek } from "./tests/fragmented-week";',
     resolveDir: process.cwd() },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { demoState, demoAdmin, mutate, serializePublic } = await import(
+const { demoState, demoAdmin, mutate, serializePublic, fragmentedWeek } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 const today = "2026-12-13T00:00:00.000Z";
@@ -195,6 +195,57 @@ try {
   await expect(confirm).toBeDisabled();
   if (writes !== 3) throw new Error("An inconsistent weekly group must not commit");
   console.log("PASS: inconsistent weekly group blocks the move");
+
+  state = fragmentedWeek(today);
+  await openSchedule();
+  await page.getByRole("button", { name: "批量调整排期" }).click();
+  const compact = page.getByRole("button", { name: "整理 2026-12-14 周的 16 机任务" });
+  await expect(compact).toBeVisible();
+  const night = row("192.0.2.25").getByRole("button", { name: /强化训练/ });
+  await night.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));
+  await night.dragTo(row("192.0.2.17").locator(".timeline-cell"));
+  await expect(compact).toHaveCount(0);
+  await page.getByRole("button", { name: "核对变更", exact: true }).click();
+  const linked = page.getByLabel("调整 强化训练 的目标机器");
+  await expect(linked).toHaveCount(2);
+  await linked.first().selectOption("server-02-1");
+  await expect(linked.last()).toHaveValue("server-02-1");
+  await page.getByRole("button", { name: "撤销关联时段" }).first().click();
+  await expect(linked).toHaveCount(0);
+  await compact.click();
+  await expect(page.locator(".schedule-move-list li")).toHaveCount(15);
+  await expect(confirm).toBeEnabled();
+  if (writes !== 3) throw new Error("Rack suggestions must not write to the API");
+  await confirm.click();
+  await expect(page.getByRole("region", { name: "批量调整草稿" })).toHaveCount(0);
+  if (writes !== 4) throw new Error("All 15 moves must share one commit");
+  await expect(row("192.0.2.25").getByRole("button", { name: /上下文扩展/ })).toBeVisible();
+  console.log("PASS: linked overnight drag, edit, undo and one 16-host compaction write");
+
+  // Run the same swap entirely by hand, with a temporary conflict between the two legs.
+  state = fragmentedWeek(today);
+  await openSchedule();
+  await night.click({ modifiers: ["Shift"] });
+  const choose = page.getByLabel("移动到目标机器");
+  const moveSelected = page.getByRole("button", { name: "移动所选", exact: true });
+  await choose.selectOption("server-02-0");
+  await moveSelected.click();
+  await expect(page.locator(".schedule-move-conflicts")).toContainText("重叠");
+  await row("192.0.2.9").getByRole("button", { name: /上下文扩展/ }).click({ modifiers: ["Shift"] });
+  await choose.selectOption("server-11-0");
+  await moveSelected.click();
+  await page.getByRole("button", { name: "核对变更", exact: true }).click();
+  await expect(page.locator(".schedule-move-list li")).toHaveCount(15);
+  await expect(linked).toHaveCount(8);
+  await expect(confirm).toBeEnabled();
+  if (writes !== 4) throw new Error("Intermediate conflicts must stay in the draft");
+  await confirm.click();
+  await expect(page.getByRole("region", { name: "批量调整草稿" })).toHaveCount(0);
+  if (writes !== 5) throw new Error("Manual swap must commit exactly once");
+  await expect(row("192.0.2.9").getByRole("button", { name: /强化训练/ })).toBeVisible();
+  await page.getByLabel("排期日期").fill("2026-12-15");
+  await expect(row("192.0.2.9").getByRole("button", { name: /强化训练/ })).toBeVisible();
+  console.log("PASS: manual 4-host overnight and 7-host return swap saves all 15 moves once");
 } finally {
   await browser.close();
 }

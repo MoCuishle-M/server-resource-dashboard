@@ -20,6 +20,7 @@ import { intakePoolOf, intakeSlots } from "./weekly-intake";
 
 export const rackOf = (r: Resource) =>
   (r.rack?.trim() || "未分柜").replace(/^(?:计算柜|机柜|柜)?\s*0*(\d+)柜?$/, (_, n: string) => n.padStart(2, "0"));
+export const physicalRackKey = (r: Resource) => JSON.stringify([r.location.trim(), rackOf(r)]);
 export function machineLabel(r: Resource) {
   const rack = rackOf(r);
   const node = r.name.match(/(?:CPU|节点|主机|柜)\s*[-_·]?\s*0*(\d+)\s*机?\s*$/i)?.[1];
@@ -197,6 +198,27 @@ export function priorRoutine(s: State, week: string, prior = priorDayPlan(s, wee
   return [...rows.values()];
 }
 
+// For equal rack counts, prefer a placement entirely inside one room.
+function packBlueRacks(racks: Resource[][], count: number) {
+  const sorted = racks.toSorted((a, b) => b.length - a.length);
+  let capacity = 0, needed = 0;
+  const rooms = new Map<string, Resource[][]>();
+  for (const rack of sorted) {
+    if (capacity < count) {
+      capacity += rack.length;
+      needed++;
+    }
+    const room = rack[0].location.trim();
+    if (!rooms.has(room)) rooms.set(room, []);
+    rooms.get(room)!.push(rack);
+  }
+  for (const room of rooms.values()) {
+    const hosts = room.slice(0, needed).flat();
+    if (hosts.length >= count) return hosts;
+  }
+  return sorted.flat();
+}
+
 export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: MeetingPool = "blue-a5") {
   const w = p.v2!,
     section = w.sections.multi;
@@ -293,15 +315,17 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
       for (const x of selected) for (const id of ids) x.free.delete(id);
       continue;
     }
-    // Prefer a single cabinet, then pack across cabinets in node order.
+    // Use the smallest sufficient rack for small jobs. Take full racks first for larger ones.
     const racks = new Map<string, Resource[]>();
     for (const r of available) {
-      const key = rackOf(r);
+      const key = green ? rackOf(r) : physicalRackKey(r);
       if (!racks.has(key)) racks.set(key, []);
       racks.get(key)!.push(r);
     }
-    const rack = [...racks.values()].find(items => capacityOf(items.map(r => r.id)) >= count);
-    const batch = rack ?? available;
+    const batches = [...racks.values()];
+    if (!green) batches.sort((a, b) => a.length - b.length);
+    const rack = batches.find(items => capacityOf(items.map(r => r.id)) >= count);
+    const batch = rack ?? (green ? available : packBlueRacks(batches, count));
     const ids = green ? selectCardHosts(batch, units, count, !!rack) : batch.slice(0, count).map((r) => r.id);
     assignments.set(d.id, ids);
     for (const x of selected) for (const id of ids) x.free.delete(id);

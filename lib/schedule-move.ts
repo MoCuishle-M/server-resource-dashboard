@@ -3,7 +3,7 @@ import { overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
 import { blueA5, meetsRackRequirement, overlaps, routineRanges, subtractRanges, workspaceRange } from "./weekly-workspace";
 import { intakePoolOf } from "./weekly-intake";
 import { weeklyMultiOverrides } from "./priority";
-import { isReserved } from "./weekly-meeting";
+import { isReserved, rackOf } from "./weekly-meeting";
 
 export type ScheduleMove = { bookingId: string; resourceId: string };
 type AffectedInterval = Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt">;
@@ -12,8 +12,14 @@ type PriorityReplacement = AffectedInterval & { priority: "high" | "urgent" };
 type Schedule = Pick<State, "bookings" | "requests" | "resources" | "weeklyPlans">;
 
 export const availableMoveTarget = (r: Resource) => !r.deleted && !r.hidden && r.status === "available";
+// Inventory imports may prefix the hardware specification with the machine's own cabinet.
+function hardwareSpec(r: Resource) {
+  const match = /^蓝区-计算柜(\d+)\s+(.+)$/.exec(r.type.trim());
+  return r.zone === "blue" && match && match[1].padStart(2, "0") === rackOf(r) ? match[2] : r.type;
+}
 export const compatibleMoveTarget = (source: Resource, target: Resource) =>
-  target.zone === source.zone && target.type === source.type && target.accessMode === source.accessMode;
+  target.zone === source.zone && target.family === source.family && target.accessMode === source.accessMode &&
+  hardwareSpec(target) === hardwareSpec(source);
 
 export function movableBooking(booking: Booking, request: UsageRequest | undefined, now: string) {
   return booking.status === "scheduled" && booking.startAt > now && request?.status === "approved"
