@@ -9,6 +9,7 @@ import ListPagination, { useListPagination } from "./list-pagination";
 import { calendarRange, customRange, isDedicatedBooking, layoutBookings, layoutGroupAvailability, layoutTimeBlocks, ordinarySummaryRange, shiftDate, timelineTicks, type TimelineRange } from "@/lib/schedule";
 import type { Actor, Booking, Group, Resource, ResourceTimeBlock, UsageRequest, WeeklyPlan } from "@/lib/types";
 import { availableMoveTarget, compatibleMoveTarget, movableBooking, previewScheduleMoves, type ScheduleMove } from "@/lib/schedule-move";
+import { compactRacks } from "@/lib/compact-racks";
 import { timeBlockTitle } from "@/lib/resource-time-blocks";
 import { scheduleNoteDisplay, scheduleNotes } from "@/lib/schedule-notes";
 import { bookingAvailability, priorityLabel } from "@/lib/priority";
@@ -104,8 +105,27 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const editing = !!moveContext && moveRevision !== undefined;
   const group = !editing && groups.some(g => g.id === selectedGroup) ? selectedGroup : "";
   const sourceBookings = new Map(bookings.map(b => [b.id, b]));
-  const requestById = new Map(moveContext?.requests.map(request => [request.id, request]));
+  const requestById = useMemo(() => new Map(moveContext?.requests.map(request => [request.id, request])), [moveContext?.requests]);
   const pending = new Map(moves.map(move => [move.bookingId, move.resourceId]));
+  // Link by the original host, not the draft destination: two tasks may temporarily overlap.
+  const linked = useMemo(() => {
+    const byId = new Map<string, string[]>();
+    if (!editing) return byId;
+    const continuous = new Set(weeklyPlans.flatMap(p => (p.v2?.sections.multi.published?.demands ?? [])
+      .filter(d => d.continuous).map(d => JSON.stringify([p.id, d.id]))));
+    const runs = new Map<string, string[]>();
+    for (const b of bookings) {
+      const q = requestById.get(b.requestId);
+      if (q?.weeklySection !== "multi" || !continuous.has(JSON.stringify([q.weeklyPlanId, q.weeklyDemandId]))
+        || !movableBooking(b, q, now)) continue;
+      const key = JSON.stringify([q.weeklyPlanId, q.weeklyDemandId, b.resourceId]);
+      const ids = runs.get(key) ?? [];
+      ids.push(b.id);
+      runs.set(key, ids);
+      byId.set(b.id, ids);
+    }
+    return byId;
+  }, [editing, requestById, weeklyPlans, bookings, now]);
   const resourceById = new Map(resources.map(resource => [resource.id, resource]));
   const preview = editing && moves.length ? previewScheduleMoves(
     { resources, bookings, requests: moveContext.requests, weeklyPlans }, moves, now, moveContext.actor,
@@ -157,6 +177,18 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     if (ids.length) return { cabinet, ids };
   }
 
+  function updateDraft(changes: ScheduleMove[]) {
+    const next = new Map(pending);
+    for (const { bookingId, resourceId } of changes) {
+      for (const id of linked.get(bookingId) ?? [bookingId]) {
+        if (sourceBookings.get(id)?.resourceId === resourceId) next.delete(id);
+        else next.set(id, resourceId);
+      }
+    }
+    setMoves([...next].map(([bookingId, resourceId]) => ({ bookingId, resourceId })));
+    setMoveError("");
+  }
+
   function stageResources(ids: string[], anchor: string, targetId: string) {
     const from = sourceBookings.get(anchor);
     const target = resourceById.get(targetId);
@@ -190,10 +222,8 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
       }
       changes.push({ bookingId: id, resourceId: newResource.id });
     }
-    const next = [...new Map([...moves, ...changes].map(move => [move.bookingId, move])).values()];
-    setMoves(next.filter(move => move.resourceId !== sourceBookings.get(move.bookingId)?.resourceId));
+    updateDraft(changes);
     setReviewMoves(false);
-    setMoveError("");
     setSelection(undefined);
   }
 
@@ -226,6 +256,9 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const [end, setEnd] = useState(() => localInput(applied.endAt));
   const [error, setError] = useState("");
   const range = useMemo(() => mode === "range" ? applied : calendarRange(date, mode), [mode, date, applied]);
+  const meeting = editing && weeklyPlans.find(p => p.v2?.meeting && p.v2.sections.multi.published &&
+    calendarRange(p.weekStart, "week").startAt <= range.startAt &&
+    calendarRange(p.weekStart, "week").endAt > range.startAt && p.endAt && p.endAt > now);
   useEffect(() => { onRangeChange(range); }, [onRangeChange, range]);
   const excelHandover = weeklyPlans.some(p => p.v3?.published && p.endAt && p.endAt > now && p.weekStart <= chinaDate(new Date(now)));
   const summaryRange = ordinarySummaryRange(range, now, excelHandover ? 14 : 12);
@@ -319,6 +352,14 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
         <button type="button" className="button small" disabled={!moveSelection.length} title="Shift + 点击排期"
           onClick={() => setSelection(sameTaskInCabinet(moveSelection[moveSelection.length - 1]))}>选中本柜同任务</button>
         <button type="button" className="button small" onClick={() => setSelection(undefined)} disabled={!moveSelection.length}>取消选择</button>
+        {meeting && !moves.length && !moveSelection.length && <button type="button" className="button small"
+          disabled={stale || moveContext.busy} onClick={() => {
+            const suggested = compactRacks({ resources, bookings, requests: moveContext.requests }, meeting, now);
+            if (!suggested.length) return setMoveError("本周没有可合并到两柜的 16 机任务。");
+            setMoveError("");
+            setMoves(suggested);
+            setReviewMoves(true);
+          }}>整理 {meeting.weekStart} 周的 16 机任务</button>}
         <button type="button" className="button small" onClick={endAdjustment}>放弃调整</button>
       </div>
       {moveSelection.length > 0 && <div className="section-tools">
@@ -339,14 +380,13 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
           const booking = sourceBookings.get(move.bookingId);
           return <li key={move.bookingId}>
             <span>{booking ? `${groupName(booking.groupId)} · ${booking.purpose} · ${fullTime(booking.startAt)}–${fullTime(booking.endAt)} · ${resourceById.get(booking.resourceId)?.ip ?? booking.resourceId}` : "排期已变化"} →</span>
-            <select aria-label={`调整 ${booking?.purpose ?? move.bookingId} 的目标机器`} value={move.resourceId} onChange={event => {
-              const resourceId = event.target.value;
-              setMoves(items => items.flatMap(item => item.bookingId !== move.bookingId ? [item]
-                : resourceId === booking?.resourceId ? [] : [{ ...item, resourceId }]));
-              setMoveError("");
-            }}>{scheduleResources.filter(availableMoveTarget)
+            <select aria-label={`调整 ${booking?.purpose ?? move.bookingId} 的目标机器`} value={move.resourceId}
+              onChange={event => updateDraft([{ ...move, resourceId: event.target.value }])}>{scheduleResources.filter(availableMoveTarget)
               .map(resource => <option key={resource.id} value={resource.id}>{resource.ip}</option>)}</select>
-            <button type="button" className="text-button" onClick={() => setMoves(items => items.filter(item => item.bookingId !== move.bookingId))}>撤销此项</button>
+            <button type="button" className="text-button" onClick={() => {
+              if (booking) updateDraft([{ ...move, resourceId: booking.resourceId }]);
+              else setMoves(items => items.filter(item => item.bookingId !== move.bookingId));
+            }}>{(linked.get(move.bookingId)?.length ?? 0) > 1 ? "撤销关联时段" : "撤销此项"}</button>
           </li>;
         })}</ul>
         {routineChanges.length > 0 && <>

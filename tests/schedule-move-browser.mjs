@@ -3,11 +3,11 @@ import { chromium, expect } from "playwright/test";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:5173";
 const bundled = await build({
-  stdin: { contents: 'export { demoState, demoAdmin } from "./lib/demo"; export { mutate, serializePublic } from "./lib/domain";',
+  stdin: { contents: 'export { demoState, demoAdmin } from "./lib/demo"; export { mutate, serializePublic } from "./lib/domain"; export { fragmentedWeek } from "./tests/fragmented-week";',
     resolveDir: process.cwd() },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { demoState, demoAdmin, mutate, serializePublic } = await import(
+const { demoState, demoAdmin, mutate, serializePublic, fragmentedWeek } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 const today = "2026-12-13T00:00:00.000Z";
@@ -195,6 +195,32 @@ try {
   await expect(confirm).toBeDisabled();
   if (writes !== 3) throw new Error("An inconsistent weekly group must not commit");
   console.log("PASS: inconsistent weekly group blocks the move");
+
+  state = fragmentedWeek(today);
+  await openSchedule();
+  await page.getByRole("button", { name: "批量调整排期" }).click();
+  const compact = page.getByRole("button", { name: "整理 2026-12-14 周的 16 机任务" });
+  await expect(compact).toBeVisible();
+  const night = row("192.0.2.25").getByRole("button", { name: /强化训练/ });
+  await night.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));
+  await night.dragTo(row("192.0.2.17").locator(".timeline-cell"));
+  await expect(compact).toHaveCount(0);
+  await page.getByRole("button", { name: "核对变更", exact: true }).click();
+  const linked = page.getByLabel("调整 强化训练 的目标机器");
+  await expect(linked).toHaveCount(2);
+  await linked.first().selectOption("server-02-1");
+  await expect(linked.last()).toHaveValue("server-02-1");
+  await page.getByRole("button", { name: "撤销关联时段" }).first().click();
+  await expect(linked).toHaveCount(0);
+  await compact.click();
+  await expect(page.locator(".schedule-move-list li")).toHaveCount(15);
+  await expect(confirm).toBeEnabled();
+  if (writes !== 3) throw new Error("Rack suggestions must not write to the API");
+  await confirm.click();
+  await expect(page.getByRole("region", { name: "批量调整草稿" })).toHaveCount(0);
+  if (writes !== 4) throw new Error("All 15 moves must share one commit");
+  await expect(row("192.0.2.25").getByRole("button", { name: /上下文扩展/ })).toBeVisible();
+  console.log("PASS: linked overnight drag, edit, undo and one 16-host compaction write");
 } finally {
   await browser.close();
 }

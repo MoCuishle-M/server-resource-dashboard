@@ -8,6 +8,8 @@ import { activeBookings, approvalConflicts, mutate, serializePublic } from "../l
 import { bookingAvailability, requestPriorityPreview } from "../lib/priority";
 import { serverScheduleProjection } from "../lib/server-schedule-sync";
 import { meetingDemo } from "../lib/meeting-demo";
+import { fragmentedWeek } from "./fragmented-week";
+import { compactRacks } from "../lib/compact-racks";
 import { currentWeeklyWindowRules, rackKey } from "../lib/weekly-excel-plan";
 import {
   canStartMeeting,
@@ -37,6 +39,43 @@ const day = (s: State) => {
   return act(ready, "publish", { section: "day", reviewedRevision: ready.revision });
 };
 const preview = (s: State) => meetingMulti(s, current(s), now);
+
+test("a 16-host draft reunites two full racks and moves both overnight slots atomically", () => {
+  const s = fragmentedWeek(now);
+  const before = structuredClone(s);
+  const moves = compactRacks(s, current(s), now);
+  assert.deepEqual(s, before);
+  assert.equal(moves.length, 7 + 4 * 2);
+  assert.ok(!moves.some(m => m.resourceId === "server-02-7" || m.resourceId.startsWith("server-12-")));
+  const result = mutate(s, demoAdmin, { type: "schedule.move", moves, draftRevision: s.revision }, now);
+  assert.equal(result.revision, s.revision + 1);
+  assert.deepEqual(compactRacks(result, current(result), now), []);
+  const slots = multi(result).published!.allocations;
+  const overnight = slots.filter(x => x.resourceIds.length === 4);
+  assert.equal(overnight.length, 2);
+  assert.deepEqual(overnight[0].resourceIds.toSorted(), overnight[1].resourceIds.toSorted());
+  assert.ok(overnight[0].resourceIds.every(id => id.startsWith("server-02-")));
+  const big = slots.find(x => x.resourceIds.length === 16)!;
+  assert.equal(big.resourceIds.filter(id => id.startsWith("server-09-")).length, 8);
+  assert.equal(big.resourceIds.filter(id => id.startsWith("server-11-")).length, 8);
+  for (const old of s.bookings) {
+    const updated = result.bookings.find(b => b.id === old.id)!;
+    assert.deepEqual([updated.groupId, updated.startAt, updated.endAt, updated.priority],
+      [old.groupId, old.startAt, old.endAt, old.priority]);
+  }
+});
+
+test("rack suggestions skip blocked targets, incomplete tasks and started runs", () => {
+  const s = fragmentedWeek(now);
+  const propose = (x: State, clock = now) => compactRacks(x, current(x), clock);
+  const blocked = structuredClone(s);
+  blocked.resources.find(r => r.id === "server-11-6")!.status = "fault";
+  assert.deepEqual(propose(blocked), []);
+  const partial = structuredClone(s);
+  partial.bookings.find(b => b.resourceId === "server-09-0")!.status = "cancelled";
+  assert.deepEqual(propose(partial), []);
+  assert.deepEqual(propose(s, s.bookings[0].startAt), []);
+});
 const move = (s: State, bookingId: string, resourceId: string) =>
   mutate(s, demoAdmin, { type: "schedule.move", moves: [{ bookingId, resourceId }], draftRevision: s.revision }, now);
 const reassign = (s: State, requestId: string, groupId: string) =>

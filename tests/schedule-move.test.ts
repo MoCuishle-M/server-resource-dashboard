@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyState, mutate } from "../lib/domain";
 import { rebuildWorkspaceBookings, sectionIssues } from "../lib/weekly-workspace";
-import { previewScheduleMoves, type ScheduleMove } from "../lib/schedule-move";
+import { compatibleMoveTarget, previewScheduleMoves, type ScheduleMove } from "../lib/schedule-move";
 import type { Actor, State, WeeklyPlan, WorkspaceDemand, WorkspaceSection } from "../lib/types";
 
 const now = "2026-12-13T00:00:00.000Z";
@@ -21,6 +21,20 @@ function request(s: State, resourceId: string, groupId: string) {
   const pending = act(s, "request.create", { resourceIds: [resourceId], groupId, purpose: groupId, startAt, endAt, priority: "high" });
   return act(pending, "request.review", { id: pending.requests.at(-1)!.id, approve: true, note: "" });
 }
+
+test("only the actual blue cabinet prefix may differ when moving between hardware types", () => {
+  const [source, target] = resources().resources;
+  source.type = "蓝区-计算柜02 950DT · 8卡";
+  target.type = "蓝区-计算柜09 950DT · 8卡";
+  assert.ok(compatibleMoveTarget(source, target));
+  assert.ok(compatibleMoveTarget(source, { ...target, type: "950DT · 8卡" }));
+  for (const type of ["蓝区-计算柜09 950DT · 4卡", "蓝区-计算柜09 910B · 8卡", "蓝区-计算柜11 950DT · 8卡"]) {
+    assert.equal(compatibleMoveTarget(source, { ...target, type }), false);
+  }
+  assert.equal(compatibleMoveTarget(source, { ...target, family: "A3" }), false);
+  assert.equal(compatibleMoveTarget(source, { ...target, zone: "green" }), false);
+  assert.equal(compatibleMoveTarget(source, { ...target, accessMode: "lingshu" }), false);
+});
 
 test("conflicting intermediate moves become valid when both reservations are swapped together", () => {
   let s = resources();

@@ -293,15 +293,17 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
       for (const x of selected) for (const id of ids) x.free.delete(id);
       continue;
     }
-    // Prefer a single cabinet, then pack across cabinets in node order.
+    // Use the smallest sufficient rack for small jobs. Take full racks first for larger ones.
     const racks = new Map<string, Resource[]>();
     for (const r of available) {
       const key = rackOf(r);
       if (!racks.has(key)) racks.set(key, []);
       racks.get(key)!.push(r);
     }
-    const rack = [...racks.values()].find(items => capacityOf(items.map(r => r.id)) >= count);
-    const batch = rack ?? available;
+    const batches = [...racks.values()];
+    if (!green) batches.sort((a, b) => a.length - b.length);
+    const rack = batches.find(items => capacityOf(items.map(r => r.id)) >= count);
+    const batch = rack ?? (green ? available : batches.sort((a, b) => b.length - a.length).flat());
     const ids = green ? selectCardHosts(batch, units, count, !!rack) : batch.slice(0, count).map((r) => r.id);
     assignments.set(d.id, ids);
     for (const x of selected) for (const id of ids) x.free.delete(id);
