@@ -4,8 +4,8 @@ import { DomainError, mutate, serializePublic } from "./domain";
 import { hasExcelEntries } from "./weekly-meeting";
 import { enrollAdmin } from "./admin-enrollment";
 import { loadAuditDetail, loadCurrentUseState, loadState, saveState } from "./repository";
-import { statePatch } from "./state-patch";
-import type { Action, Actor, State } from "./types";
+import { statePatch, stateViewer, type StateRevision } from "./state-patch";
+import type { Account, Action, Actor, State } from "./types";
 export async function context({ currentUseSince, includeAudits = true }: {
   currentUseSince?: string;
   includeAudits?: boolean;
@@ -72,6 +72,25 @@ export async function read() {
     c.adminConfigured,
   );
 }
+export async function readStateRevision(): Promise<StateRevision> {
+  if (!env.DB) throw new DomainError(503, "数据库尚未连接，请联系管理员");
+  const user = await getChatGPTUser();
+  const [meta, accounts] = await env.DB.batch([
+    env.DB.prepare("SELECT revision FROM meta WHERE id = 'main'"),
+    env.DB.prepare(`SELECT payload FROM accounts
+      WHERE json_extract(payload, '$.userId') = ? AND json_extract(payload, '$.status') = 'approved'
+      ORDER BY rowid LIMIT 1`).bind(user?.userId ?? null),
+  ]);
+  const current = meta.results[0] as { revision: number } | undefined;
+  const row = accounts.results[0] as { payload: string } | undefined;
+  const account = row ? JSON.parse(row.payload) as Account : undefined;
+  return {
+    revision: current?.revision ?? 0,
+    viewer: stateViewer({ userId: user?.userId ?? "",
+      role: account?.role ?? (user ? "member" : "visitor"), groupId: account?.groupId ?? "" }),
+    now: new Date().toISOString(),
+  };
+}
 export async function act(request: Request) {
   const origin = request.headers.get("origin");
   if (!origin || origin !== new URL(request.url).origin)
@@ -100,6 +119,8 @@ export async function act(request: Request) {
   // action recorded, without the change snapshots.
   const c = await context({ includeAudits: false });
   if (!c.actor.userId) throw new DomainError(401, "请先登录");
+  if (a.viewer !== undefined && a.viewer !== stateViewer(c.actor))
+    throw new DomainError(412, "当前登录身份已变化，请核对数据后重试");
   if (a.revision !== c.s.revision)
     throw new DomainError(409, "数据已更新，请刷新后重试");
   if (a.type.startsWith("weekly.v3.")) {
