@@ -4,13 +4,20 @@ import { Check, LockKeyhole, Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
-import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf } from "@/lib/weekly-meeting";
+import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, taskTags } from "@/lib/weekly-meeting";
 import { intakePoolOf } from "@/lib/weekly-intake";
 import { inferredWeeklyCards, rackKey, weeklyPools } from "@/lib/weekly-excel-plan";
 import type { Action, GreenMachine, MeetingPool, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
 
-export type Run = (a: Action, msg?: string) => Promise<boolean>;
-export const taskTags = ["开箱", "过点"] as const;
+export type Run = (
+  a: Action,
+  msg?: string,
+  onError?: (message: string) => void,
+  // Applied to the page's state before the request, for changes that read back
+  // the same way the server computes them.
+  optimistic?: (state: PublicState) => PublicState,
+) => Promise<boolean>;
+export { taskTags };
 export const groupName = (s: PublicState, id: string) => s.groups.find((g) => g.id === id)?.name ?? id;
 export const reservedSummary = (racks: string[], count: number) =>
   racks.length ? "常占机器：" + racks.map((rack) => rack + "柜").join("、") + "，共" + count + "台" : "未设常占柜";

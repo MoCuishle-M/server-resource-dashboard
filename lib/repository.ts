@@ -17,12 +17,21 @@ const tableName = (name: typeof tables[number]) => (name === "invitations" ? "ad
 const statePageRows = 2048;
 const statePageBytes = 8 * 1024 * 1024;
 type StateRow = { rowid: number; payload: string; candidate_count: number };
-export type AuditAccess = "full" | "summary" | "none";
+export type AuditAccess = "full" | "list" | "summary" | "none";
+
+// Change snapshots dominate the audit payloads, and only an admin opening one
+// record needs them. List reads drop them and flag the rows that have one.
+const auditListPayload = `json_set(json_remove(payload, '$.before', '$.after'), '$.detail',
+  json_extract(payload, '$.before') IS NOT NULL AND json_extract(payload, '$.before') <> '')`;
 
 async function loadTable(db: D1Database, table: typeof tables[number], auditAccess: AuditAccess): Promise<unknown[]> {
   const name = tableName(table);
   const summary = table === "audits" && auditAccess === "summary";
-  const payload = summary ? "json_remove(payload, '$.before', '$.after', '$.actorId')" : "payload";
+  const payload = summary
+    ? "json_remove(payload, '$.before', '$.after', '$.actorId')"
+    : table === "audits" && auditAccess === "list"
+      ? auditListPayload
+      : "payload";
   const visibility = summary ? "AND COALESCE(json_extract(payload, '$.entityType'), '') NOT IN ('account', 'weekly')" : "";
   const records: unknown[] = [];
   let cursor = 0;
@@ -82,8 +91,18 @@ function normalizeState(s: State, settings: string | null): State {
     sharingMode: r.sharingMode ?? "exclusive",
     ...(r.accessMode === "lingshu" ? { lingshuStatus: r.lingshuStatus ?? "platform" } : {}),
   }));
+  s.audits = s.audits.map((a) => (a.detail === undefined ? a : { ...a, detail: !!a.detail }));
   s.audits.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   return s;
+}
+
+// One record's change snapshot, read only when an admin opens it.
+export async function loadAuditDetail(db: D1Database, id: string) {
+  const row = await db
+    .prepare("SELECT json_extract(payload, '$.before') AS before, json_extract(payload, '$.after') AS after FROM audits WHERE id = ?")
+    .bind(id)
+    .first<{ before: string | null; after: string | null }>();
+  return row && { before: row.before ?? "", after: row.after ?? "" };
 }
 
 export async function loadCurrentUseState(db: D1Database, userId: string | null, email: string | null, since: string): Promise<State> {
