@@ -110,6 +110,8 @@ export type Audit = {
   entityType: string;
   entityId: string;
   summary: string;
+  // List responses omit the snapshots and set detail when one can be fetched.
+  detail?: boolean;
   before: string;
   after: string;
 };
