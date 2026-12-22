@@ -12,15 +12,16 @@ import type {
   WorkspaceSection,
 } from "./types";
 import { blueA5, makeWeeklySlots, overlaps, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { isRoutineBooking } from "./priority";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
 import { shiftDate } from "./schedule";
 import { PLATFORM_GROUP_ID } from "./lingshu";
 import { weeklyExcelRange } from "./weekly-excel-plan";
 import { intakePoolOf, intakeSlots } from "./weekly-intake";
-import { normalizeRackId, resourceRackId, excludedResourceIds, rackEnabled } from "./resource-policy";
+import { normalizeRackId, resourceRackId, excludedResourceIds, rackEnabled, rackInfo } from "./resource-policy";
 
 export const rackOf = (r: Resource) => resourceRackId(r) || "未分柜";
-export const physicalRackKey = (r: Resource) => JSON.stringify([r.location.trim(), rackOf(r)]);
+export const physicalRackKey = (r: Resource) => rackInfo(r)?.key ?? JSON.stringify([r.zone, r.family, r.location.trim(), rackOf(r)]);
 export function machineLabel(r: Resource) {
   const rack = rackOf(r);
   const node = r.name.match(/(?:CPU|节点|主机|柜)\s*[-_·]?\s*0*(\d+)\s*机?\s*$/i)?.[1];
@@ -141,13 +142,18 @@ export function meetingPool(s: State, p: WeeklyPlan) {
 }
 export const reservedRackIds = (p: WeeklyPlan) =>
   [...new Set((p.v2?.meeting?.reservedRacks ?? []).map(rack => normalizeRackId(rack)))];
-export const isReserved = (p: WeeklyPlan, r: Resource) => reservedRackIds(p).includes(rackOf(r));
+export const isReserved = (p: WeeklyPlan, r: Resource) =>
+  !!p.resourceIds?.includes(r.id) && reservedRackIds(p).some(key => key === physicalRackKey(r) || key === rackOf(r));
 export const enabledReservedRacks = (s: State, p: WeeklyPlan) =>
-  reservedRackIds(p).filter(rack => {
-    const members = s.resources.filter(r => p.resourceIds?.includes(r.id) &&
-      r.zone === "blue" && r.family === "A5" && rackOf(r) === rack);
-    return !members.length || members.some(r => rackEnabled(r, s.settings));
-  });
+  [...new Set(s.resources.filter(r => isReserved(p, r) && rackEnabled(r, s.settings)).map(physicalRackKey))];
+
+export function meetingRackLabel(key: string, resources: Resource[]) {
+  const resource = resources.find(r => physicalRackKey(r) === key);
+  if (!resource) return key;
+  const info = rackInfo(resource);
+  const duplicate = resources.some(r => physicalRackKey(r) !== key && rackOf(r) === rackOf(resource));
+  return duplicate ? (info?.title ?? resource.location + " · " + rackOf(resource)) : (info?.label ?? rackOf(resource));
+}
 
 export function blueRoutinePlanIds(s: State) {
   // A cancelled blue allocation is still a baseline. Do not revive an earlier owner.
@@ -266,7 +272,8 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
     }
     if (
       b.status !== "scheduled" ||
-      (q?.weeklyPlanId === p.id && q.weeklySection === "day" && !q.pendingExtension && b.priority === "normal")
+      (q?.weeklyPlanId === p.id && q.weeklySection === "day" && !q.pendingExtension && b.priority === "normal") ||
+      isRoutineBooking(b)
     )
       continue;
     if (!byMachine.has(b.resourceId)) byMachine.set(b.resourceId, []);
@@ -332,7 +339,7 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
     // Use the smallest sufficient rack for small jobs. Take full racks first for larger ones.
     const racks = new Map<string, Resource[]>();
     for (const r of available) {
-      const key = green ? rackOf(r) : physicalRackKey(r);
+      const key = physicalRackKey(r);
       if (!racks.has(key)) racks.set(key, []);
       racks.get(key)!.push(r);
     }
@@ -413,7 +420,8 @@ export function routineIntervals(s: State, p: WeeklyPlan, r: Resource, now: stri
   const range = workspaceRange(p);
   if (now > range.startAt) range.startAt = now;
   if (range.startAt >= range.endAt) return [];
-  const cuts = s.bookings.filter((b) => b.resourceId === r.id && b.status === "scheduled" && overlaps(b, range));
+  const cuts = s.bookings.filter((b) => b.resourceId === r.id && b.status === "scheduled" && overlaps(b, range)
+    && isRoutineBooking(b));
   return subtractRanges(range, [
     ...cuts.filter(b => !(handover && b.priority === "normal" && b.startAt <= p.v2!.startAt
       && b.endAt === handover.endAt && handover.requests.has(b.requestId))),

@@ -1,6 +1,6 @@
 import type { Action, Actor, GreenMachine, MeetingPool, State, WeeklyPlan, WeeklySectionName, WorkspaceDemand, WorkspaceSection } from "./types";
 import { intakePoolOf } from "./weekly-intake";
-import { normalizeRackId, rackDisplayName, rackEnabled } from "./resource-policy";
+import { normalizeRackId, rackEnabled } from "./resource-policy";
 import { calendarRange } from "./schedule";
 import { blueA5, chinaStamp } from "./weekly-workspace";
 import {
@@ -17,6 +17,7 @@ import {
   meetingStage,
   priorRoutine,
   rackOf,
+  physicalRackKey,
 } from "./weekly-meeting";
 import { publishMulti, publishRoutine } from "./weekly-publication";
 
@@ -70,11 +71,12 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     if (
       (!resourceIds.length && !green.length) ||
       pool.length !== resourceIds.length ||
-      reservedRacks.some((rack) => !pool.some((r) => rackOf(r) === rack))
+      reservedRacks.some((rack) => !pool.some((r) => physicalRackKey(r) === rack || rackOf(r) === rack))
     )
       fail("请选择有效的蓝区 A5 裸机和常占柜");
     if (!groups.length || groups.some((id) => !meetingGroups(s).some((g) => g.id === id))) fail("请选择参与组");
-    return { resourceIds, groups, reservedRacks: reservedRacks.map(rackDisplayName), green };
+    const reservedKeys = [...new Set(pool.filter(r => reservedRacks.some(key => key === physicalRackKey(r) || key === rackOf(r))).map(physicalRackKey))];
+    return { resourceIds, groups, reservedRacks: reservedKeys, green };
   }
   if (a.type === "weekly.meeting.create" || a.type === "weekly.meeting.start") {
     manage();

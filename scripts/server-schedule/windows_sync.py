@@ -91,12 +91,11 @@ def segments(bookings, blocks, status, shared):
             details = [[], [], "、".join(blocked)]
         elif status == "available" and active:
             # Like the website, apply priority to week-only sharing even on an exclusive server.
-            multi_open = any(item[4] == "multi" for item in active)
-            peers = [item for item in active if not (multi_open and item[4] == "regular")]
-            effective = [(name, multi) for priority, name, multi, shared_routine, use in active
-                         if not (multi_open and use == "regular")
-                         and (not (shared or shared_routine) or
-                              not any(other[0] > priority for other in (peers if use == "multi" else active)))]
+            multi_open = any(item[4] == "multi" or item[2] and item[0] > 0 for item in active)
+            peers = [item for item in active if not (multi_open and item[4] == "regular" and item[0] == 0)]
+            effective = [(name, multi) for priority, name, multi, shared_routine, use in peers
+                         if not any(other[0] > priority and (shared or shared_routine or use == "multi" or other[4] == "multi")
+                                    for other in peers)]
             details = [sorted({name for name, _ in effective}), sorted({name for name, multi in effective if multi}), ""]
         else:
             continue
@@ -130,7 +129,8 @@ def project(state, targets):
             request = requests.get(booking["requestId"], {})
             section = request.get("weeklySection")
             # Legacy schedules show high and urgent bookings on the multi-machine timeline.
-            multi = section == "multi" if section in ("day", "multi") else booking["priority"] != "normal"
+            multi = booking.get("weeklyUse") == "multi" or (section == "multi" if section in ("day", "multi")
+                else booking["priority"] != "normal" or booking.get("dedicated", False))
             bookings.append((epoch(booking["startAt"]), epoch(booking["endAt"]), PRIORITY[booking["priority"]],
                              groups.get(booking["groupId"]) or "未公开使用组", multi,
                              booking.get("sharedRoutine", False), booking.get("weeklyUse")))

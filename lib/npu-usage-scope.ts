@@ -1,4 +1,4 @@
-import { priorityRank } from "./priority";
+import { bookingClassifier, priorityRank } from "./priority";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
 import type { Booking, Resource, UsageRequest } from "./types";
 
@@ -9,32 +9,9 @@ export function isUsageScope(value: string): value is UsageScope {
   return value === "exclusive" || value === "shared-workday" || value === "shared-all";
 }
 
-// Older imported regular allocations were entered as ordinary requests, before
-// the weekly workflow stored the classification on each request.
-const legacyRoutineTitles = [
-  /^\d{1,2}[./]\d{1,2}周排期\s*[｜|]\s*常态\s*[｜|]/,
-  /^蓝区\s*A5\s*(?:\d{1,2}\s*柜\s*(?:白天按需用机|常态用机)|白天常态分配)(?:[（(].*[）)])?$/,
-  /^专家组常态用机[（(].*[）)]$/,
-];
-
 export function routineUsageBooking(requests: readonly UsageRequest[]) {
-  const byId = new Map(requests.map(request => [request.id, request]));
-  return (booking: Booking) => {
-    if (booking.dedicated) return false;
-    let id: string | undefined = booking.requestId;
-    const seen = new Set<string>();
-    let legacyWeekly = false;
-    while (id && !seen.has(id)) {
-      seen.add(id);
-      const request = byId.get(id);
-      if (request?.weeklySection) return request.weeklySection === "day";
-      legacyWeekly ||= !!request?.weeklyPlanId;
-      id = request?.sourceRequestId;
-    }
-    const title = booking.purpose.trim();
-    if (/^多机\s*[｜|]|[｜|]\s*多机\s*[｜|]/.test(title)) return false;
-    return legacyWeekly || legacyRoutineTitles.some(pattern => pattern.test(title));
-  };
+  const classify = bookingClassifier(requests);
+  return (booking: Booking) => classify(booking).weeklyUse === "regular";
 }
 
 /** Classify complete machine intervals before intersecting with telemetry. */

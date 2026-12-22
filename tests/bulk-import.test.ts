@@ -130,7 +130,7 @@ test("bulk maintenance and shared-to-exclusive changes retain reservation guards
     startAt: "2026-10-20T01:00:00.000Z",
     endAt: "2026-10-20T04:00:00.000Z",
     purpose: "已预约",
-    priority: "normal",
+    priority: "high",
   });
   s = act(s, {
     type: "request.review",

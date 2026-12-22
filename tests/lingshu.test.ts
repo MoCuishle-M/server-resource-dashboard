@@ -46,7 +46,7 @@ test("ten regular groups and the platform participant can book independently wit
   let s = apply(emptyState(), { type: "resource.save", resource });
   assert.equal(s.groups.filter(g => g.id !== PLATFORM_GROUP_ID).length, 10);
   assert.equal(s.groups.find(g => g.id === PLATFORM_GROUP_ID)!.name, "灵枢平台");
-  const request = { type: "request.create", groupId: PLATFORM_GROUP_ID, resourceIds: [s.resources[0].id], startAt: "2026-10-21T01:00:00.000Z", endAt: "2026-10-21T04:00:00.000Z", purpose: "平台排期", priority: "normal" };
+  const request = { type: "request.create", groupId: PLATFORM_GROUP_ID, resourceIds: [s.resources[0].id], startAt: "2026-10-21T01:00:00.000Z", endAt: "2026-10-21T04:00:00.000Z", purpose: "平台排期", priority: "high" };
   s = apply(s, request);
   assert.equal(s.requests.at(-1)!.groupId, PLATFORM_GROUP_ID);
   s = apply(s, { type: "request.review", id: s.requests.at(-1)!.id, approve: true });

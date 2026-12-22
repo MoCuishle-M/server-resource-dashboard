@@ -2,6 +2,7 @@ import type { State } from "./types";
 import { emptyState, DomainError } from "./domain";
 import { platformGroup, PLATFORM_GROUP_ID } from "./lingshu";
 import { currentGroupContacts } from "./group-contact";
+import { classifyBookings } from "./priority";
 const tables = [
   "resources",
   "groups",
@@ -82,6 +83,7 @@ function normalizeState(s: State, settings: string | null): State {
     sharingMode: r.sharingMode ?? "exclusive",
     ...(r.accessMode === "lingshu" ? { lingshuStatus: r.lingshuStatus ?? "platform" } : {}),
   }));
+  s.bookings = classifyBookings(s.bookings, s.requests);
   s.audits.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   return s;
 }
@@ -95,6 +97,8 @@ export async function loadCurrentUseState(db: D1Database, userId: string | null,
       .bind(email),
     db.prepare(`SELECT json_object('id', id,
       'weeklySection', json_extract(payload, '$.weeklySection'),
+      'weeklyPlanId', json_extract(payload, '$.weeklyPlanId'),
+      'exclusiveUse', json_extract(payload, '$.exclusiveUse'),
       'sourceRequestId', json_extract(payload, '$.sourceRequestId')) AS payload FROM requests`),
     db.prepare("SELECT payload FROM bookings WHERE julianday(json_extract(payload, '$.endAt')) > julianday(?)").bind(since),
     db.prepare("SELECT json_extract(payload, '$.excludedRacks') AS payload FROM site_settings WHERE id='main'"),
@@ -107,7 +111,7 @@ export async function loadCurrentUseState(db: D1Database, userId: string | null,
   state.accounts = accounts.results.map(row => JSON.parse(row.payload));
   state.invitations = invitations.results.map(row => JSON.parse(row.payload));
   state.requests = requests.results.map(row => JSON.parse(row.payload));
-  state.bookings = bookings.results.map(row => JSON.parse(row.payload));
+  state.bookings = classifyBookings(bookings.results.map(row => JSON.parse(row.payload)), state.requests);
   return state;
 }
 export async function saveState(db: D1Database, before: State, after: State) {

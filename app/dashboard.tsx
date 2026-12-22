@@ -78,7 +78,7 @@ import AdminSettings from "./admin-settings";
 import PartialCancelForm from "./partial-cancel-form";
 import RequestResourcePicker from "./request-resource-picker";
 import RequestPriorityPreview from "./request-priority-preview";
-import { bookingAvailability, displayBookings } from "@/lib/priority";
+import { bookingAvailability, displayBookings, isRoutineBooking } from "@/lib/priority";
 import RequestAssignmentForm from "./request-assignment-form";
 import RequestPriorityForm from "./request-priority-form";
 import RequestExtensionForm from "./request-extension-form";
@@ -336,7 +336,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     [requestStart, setRequestStart] = useState(""),
     [requestEnd, setRequestEnd] = useState(""),
     [purpose, setPurpose] = useState(""),
-    [priority, setPriority] = useState("normal");
+    [priority, setPriority] = useState("high");
   const [requestFailure, setRequestFailure] = useState<{ message: string; field?: "start" | "end" } | null>(null);
   const requestRange = {
     startAt: requestStart ? `${requestStart}:00+08:00` : "",
@@ -514,7 +514,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   const remainingBookings = (r: UsageRequest) => requestBookings(r).filter(b => b.status === "scheduled" && b.endAt > clock);
   const canAdjust = (r: UsageRequest) => canApply && (admin || actor.groupId === r.groupId) && r.status === "approved" && remainingBookings(r).length > 0;
   const canCancel = (r: UsageRequest) => canApply && (admin || actor.groupId === r.groupId) &&
-    (r.status === "pending" || (r.status === "approved" && remainingBookings(r).length > 0));
+    (r.status === "pending" || (r.status === "approved" && remainingBookings(r).some(b => !isRoutineBooking(b))));
   function openCancel(r: UsageRequest) {
     setReview(null);
     setCancelRequest(r);
@@ -643,7 +643,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     setRequestDate(chinaDate(startAt));
     setRequestStart(localInput(startAt.toISOString()));
     setRequestEnd(localInput(endAt.toISOString()));
-    setPriority("normal");
+    setPriority("high");
     setPurpose("");
     setModal("request");
   }
@@ -657,7 +657,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     setRequestStart(localInput(draft.startAt));
     setRequestEnd(localInput(draft.endAt));
     setPurpose(draft.purpose);
-    setPriority(draft.priority);
+    setPriority(draft.priority === "normal" ? "high" : draft.priority);
     setCopyNotice(`复制自“${source.purpose}”。${draft.shifted ? "过期时间已顺延，原时段和时长保留。" : "已保留原申请时间。"}${draft.skipped ? `有${draft.skipped}台当前不可申请的服务器未选入。` : ""}请核对并修改后提交，新工单将重新审批。`);
   }
   function changeSlot(slot: number, dateValue = requestDate) {
@@ -2827,13 +2827,8 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                     value={priority}
                     onChange={(e) => setPriority(e.target.value)}
                   >
-                    <option value="normal">普通</option>
-                    <option value="high">
-                      高优 · 管理员可确认抢占低优预约
-                    </option>
-                    <option value="urgent">
-                      紧急 · 管理员可确认抢占较低优预约
-                    </option>
+                    <option value="high">高优</option>
+                    <option value="urgent">紧急</option>
                   </select>
                 </Field>
                 <Field label="任务用途 *">

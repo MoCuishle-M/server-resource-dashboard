@@ -136,7 +136,7 @@ test("publishing needs group acceptance, resets confirmations on edits, and is i
 test("new reservations after confirmation block atomic publication, with no preemption", () => {
   let s = confirm(stage(recommend(stage(add(setup()))), "confirming"));
   const id = s.weeklyPlans[0].allocations[0].resourceIds[0];
-  s = act(s, { type: "request.create", groupId: "g2", resourceIds: [id], purpose: "临时任务", priority: "normal", startAt: "2026-10-26T00:00:00Z", endAt: "2026-10-27T00:00:00Z" });
+  s = act(s, { type: "request.create", groupId: "g2", resourceIds: [id], purpose: "临时任务", priority: "high", startAt: "2026-10-26T00:00:00Z", endAt: "2026-10-27T00:00:00Z" });
   s = act(s, { type: "request.review", id: s.requests[0].id, approve: true });
   const before = structuredClone(s);
   assert.throws(() => publish(s), /已有正式预约/);

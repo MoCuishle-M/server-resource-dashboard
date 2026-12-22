@@ -1,5 +1,6 @@
 import { DomainError } from "./domain";
-import { dedicatedBooking, layoutGroupAvailability, shiftDate } from "./schedule";
+import { dedicatedBooking, shiftDate } from "./schedule";
+import { bookingAvailability, classifyBookings } from "./priority";
 import { minuteMs, type NpuCard, type NpuDay, type NpuLatest } from "./npu-usage";
 import { canViewNpuFleet, canViewNpuUsage, rackEnabled, isResourceHidden, rackInfo, blueRackNumber } from "./resource-policy";
 import type { Actor, Booking, Resource, State } from "./types";
@@ -48,7 +49,7 @@ function unionWindows(windows: Window[]) {
 function liveCandidates(state: Pick<State, "resources" | "bookings" | "requests" | "settings">, actor: Actor, groups: LiveGroup[], now: number, since: number) {
   const isDedicated = dedicatedBooking(state.requests);
   const byResource = new Map<string, Booking[]>();
-  for (const booking of state.bookings) {
+  for (const booking of classifyBookings(state.bookings, state.requests)) {
     if ((booking.status !== "scheduled" && booking.status !== "released") || at(booking.endAt) <= since) continue;
     const rows = byResource.get(booking.resourceId) ?? [];
     rows.push(booking);
@@ -56,20 +57,27 @@ function liveCandidates(state: Pick<State, "resources" | "bookings" | "requests"
   }
   return state.resources.flatMap(resource => {
     const location = liveLocation(resource, state.settings, actor, "current");
-    if (!location) return [];
+    if (!location || resource.status !== "available") return [];
     const bookings = byResource.get(resource.id) ?? [];
-    const ordinary = bookings.filter(b => !isDedicated(b));
-    const currentGroups = new Set(ordinary.filter(b => at(b.startAt) <= now && now < at(b.endAt)).map(b => b.groupId));
+    const effective = bookings.flatMap(booking => bookingAvailability(booking, bookings,
+      resource.sharingMode === "shared", resource.timeBlocks)
+      .filter(part => !part.blockedBy.length && !part.blockedByTimeBlocks.length)
+      .map(part => ({ groupId: booking.groupId, exclusive: isDedicated(booking),
+        start: at(part.startAt), end: at(part.endAt) })));
+    const current = effective.filter(w => w.start <= now && now < w.end);
+    const currentGroups = new Set(current.map(w => w.groupId));
+    const exclusive = current.some(w => w.exclusive);
     const allocations = groups.filter(g => currentGroups.has(g.id)).flatMap(group => {
-      const latestEnd = Math.max(...ordinary.filter(b => b.groupId === group.id).map(b => at(b.endAt)));
-      const windows = layoutGroupAvailability(resource, bookings, group.id, {startAt: iso(since), endAt: iso(latestEnd)}, isDedicated)
-        .filter(part => part.available).map(part => ({start: at(part.startAt), end: at(part.endAt)}));
-      const active = windows.find(w => w.start <= now && now < w.end);
+      const groupWindows = effective.filter(w => w.groupId === group.id);
+      const windows = unionWindows(groupWindows);
+      const groupExclusive = current.some(w => w.groupId === group.id && w.exclusive);
+      const currentMode = unionWindows(groupWindows.filter(w => w.exclusive === groupExclusive));
+      const active = currentMode.find(w => w.start <= now && now < w.end);
       return active ? [{name: group.name, until: active.end, windows}] : [];
     });
     if (!allocations.length) return [];
     return [{resource, ...location, until: Math.min(...allocations.map(a => a.until)),
-      groupNames: allocations.map(a => a.name), shared: currentGroups.size > 1,
+      groupNames: allocations.map(a => a.name), shared: currentGroups.size > 1, exclusive,
       windows: unionWindows(allocations.flatMap(a => a.windows))}];
   }).sort((a, b) => a.rackKey.localeCompare(b.rackKey, "en", {numeric:true}) || (a.slot ?? Infinity) - (b.slot ?? Infinity) ||
     a.resource.ip.localeCompare(b.resource.ip, undefined, {numeric: true}));
@@ -132,13 +140,13 @@ export function liveView(state: State, actor: Actor, groupId: string, now: numbe
 function buildLiveView(candidates: ReturnType<typeof liveCandidates>, groups: LiveGroup[], group: string,
                        now: number, hours: number, days: NpuDay[], latest: NpuLatest[], showUsage: boolean) {
   const latestById = new Map(latest.map(row => [row.resourceId, row]));
-  const machines = candidates.map(({resource, rack, rackTitle, slot, until, groupNames, shared, windows}) => {
+  const machines = candidates.map(({resource, rack, rackTitle, slot, until, groupNames, shared, exclusive, windows}) => {
     const snap = latestById.get(resource.id);
     const history = days.filter(d => d.resourceId === resource.id);
     const expected = Math.max(snap?.expected ?? 0, ...history.map(d => d.expected));
     const { sampledAt, fresh, cards, idle, faults, status } = readLiveCards(snap?.snapshot, expected, now);
     const reason = !fresh ? sampledAt === null ? "暂无线上样本" : "样本已过期" : status === "uncertain" ? "有卡异常或缺测" : "";
-    return {id: resource.id, ip: resource.ip, rack, rackTitle, slot, until, groupNames, shared, sampledAt, expected,
+    return {id: resource.id, ip: resource.ip, rack, rackTitle, slot, until, groupNames, shared, exclusive, sampledAt, expected,
       cards, idle, faults, status, reason, ...(showUsage ? liveHistory(history, windows, now, hours) : {})};
   });
   return {groups, group, now, hours, machines};

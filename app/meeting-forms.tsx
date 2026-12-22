@@ -5,7 +5,7 @@ import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
 import { rackDisplayName, rackEnabled } from "@/lib/resource-policy";
-import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, reservedRackIds } from "@/lib/weekly-meeting";
+import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, physicalRackKey, meetingRackLabel, isReserved } from "@/lib/weekly-meeting";
 import { intakePoolOf } from "@/lib/weekly-intake";
 import { inferredWeeklyCards, rackKey, weeklyPools } from "@/lib/weekly-excel-plan";
 import type { Action, GreenMachine, MeetingPool, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
@@ -108,23 +108,23 @@ export function Setup({
   const inheritedIds = legacy ? pool.filter(r => blue && (blue.regularResourceIds?.includes(r.id) ||
     blue.multiResourceIds?.includes(r.id) || blue.regularRack === rackKey(r) ||
     blue.flexibleRacks.includes(rackKey(r)))).map(r => r.id) : priorBlue?.resourceIds;
-  const inheritedReserved = blue?.regularRack
-    ? [...new Set(pool.filter(r => rackKey(r) === blue.regularRack).map(rackOf))]
-    : priorBlue?.v2?.meeting ? reservedRackIds(priorBlue) : ["12"];
+  const inheritedReserved = [...new Set(pool.filter(r => blue?.regularRack
+    ? rackKey(r) === blue.regularRack
+    : priorBlue?.v2?.meeting ? isReserved(priorBlue, r) : rackOf(r) === "12").map(physicalRackKey))];
   const [green, setGreen] = useState<GreenMachine[]>(() => legacy ? greenOptions.flatMap(({ r, poolId }) => {
     const config = legacy[poolId];
     return config && (config.multiResourceIds?.includes(r.id) || config.flexibleRacks.includes(rackKey(r)))
       ? [{ resourceId: r.id, poolId, cards: config.cards[r.id] ?? inferredWeeklyCards(r) }] : [];
   }) : (prev?.v2?.meeting?.green ?? [])
     .filter(m => greenOptions.some(({ r, poolId }) => r.id === m.resourceId && poolId === m.poolId)));
-  const racks = Array.from(new Set(pool.map(rackOf))).sort();
+  const racks = Array.from(new Set(pool.map(physicalRackKey))).sort();
   const [date, setDate] = useState(week);
   const existing = !plan && s.weeklyPlans.find((p) => p.weekStart === date);
   const canOpen = existing && isCoordinatingWeek(existing, s.now);
   // Preserve individual choices within a cabinet. Only new weeks start with
   // newly available cabinets enabled. Cabinet 01 is managed separately.
-  const inheritedRacks = new Set(pool.filter(r => inheritedIds?.includes(r.id)).map(rackOf));
-  const defaultOn = (id: string) => !editing && !legacy && id !== "01" && !inheritedRacks.has(id);
+  const inheritedRacks = new Set(pool.filter(r => inheritedIds?.includes(r.id)).map(physicalRackKey));
+  const defaultOn = (id: string) => !editing && !legacy && !pool.some(r => physicalRackKey(r) === id && rackOf(r) === "01") && !inheritedRacks.has(id);
   const [selected, setSelected] = useState(racks.filter(id => inheritedRacks.has(id) || defaultOn(id)));
   const [reserved, setReserved] = useState(
     inheritedReserved.filter((id) => selected.includes(id)),
@@ -134,9 +134,9 @@ export function Setup({
       .filter((g) => !prev || prev.v2?.participantGroupIds.includes(g.id) || priorBlue?.v2?.participantGroupIds.includes(g.id))
       .map((g) => g.id),
   );
-  const resources = pool.filter((r) => selected.includes(rackOf(r)));
+  const resources = pool.filter((r) => selected.includes(physicalRackKey(r)));
   const [checked, setChecked] = useState(pool.filter(r => inheritedIds?.includes(r.id) ||
-    (defaultOn(rackOf(r)) && r.status === "available")).map(r => r.id));
+    (defaultOn(physicalRackKey(r)) && r.status === "available")).map(r => r.id));
   const routineIds = resources.filter((r) => checked.includes(r.id) && r.status === "available").map((r) => r.id);
   const range = plan?.v2 ? { startAt: plan.v2.startAt, endAt: plan.endAt! } : date && meetingBounds(date);
   const dateField = (
@@ -191,7 +191,7 @@ export function Setup({
             groups,
             resourceIds: routineIds,
             green,
-            reservedRacks: reserved.filter(id => resources.some(r => rackOf(r) === id && routineIds.includes(r.id))),
+            reservedRacks: reserved.filter(id => resources.some(r => physicalRackKey(r) === id && routineIds.includes(r.id))),
             confirmScope: !!legacy,
           });
         }}
@@ -201,20 +201,22 @@ export function Setup({
           <strong>白天常态分配</strong>
           <span>
             {reservedSummary(
-              reserved,
-              resources.filter((r) => reserved.includes(rackOf(r)) && routineIds.includes(r.id)).length,
+              reserved.map(id => meetingRackLabel(id, pool)),
+              resources.filter((r) => reserved.includes(physicalRackKey(r)) && routineIds.includes(r.id)).length,
             )}
           </span>
           <span>白天合计 {routineIds.length} 台</span>
           <span>
-            可排多机 {resources.filter((r) => routineIds.includes(r.id) && !reserved.includes(rackOf(r))).length} 台
+            可排多机 {resources.filter((r) => routineIds.includes(r.id) && !reserved.includes(physicalRackKey(r))).length} 台
           </span>
         </div>
         <div className="wm-racks">
           {racks.map((id) => {
             const nodes = pool
-              .filter((r) => rackOf(r) === id)
+              .filter((r) => physicalRackKey(r) === id)
               .sort((a, b) => machineLabel(a).localeCompare(machineLabel(b), "zh", { numeric: true }));
+            const name = meetingRackLabel(id, pool);
+            const accessibleName = nodes.some(r => pool.some(other => physicalRackKey(other) !== id && rackOf(other) === rackOf(r))) ? name : rackOf(nodes[0]);
             const ids = nodes.filter((r) => r.status === "available").map((r) => r.id),
               on = selected.includes(id);
             return (
@@ -223,7 +225,7 @@ export function Setup({
                   <label>
                     <input
                       type="checkbox"
-                      aria-label={"全选柜 " + id}
+                      aria-label={"全选柜 " + accessibleName}
                       disabled={!on || !ids.length}
                       checked={on && !!ids.length && ids.every((x) => routineIds.includes(x))}
                       ref={(el) => {
@@ -233,10 +235,10 @@ export function Setup({
                         setChecked([...checked.filter((x) => !ids.includes(x)), ...(e.target.checked ? ids : [])])
                       }
                     />{" "}
-                    {rackDisplayName(id)}
+                    {name}
                   </label>
                   <select
-                    aria-label={"柜 " + id + " 用途"}
+                    aria-label={"柜 " + accessibleName + " 用途"}
                     value={!on ? "off" : reserved.includes(id) ? "reserved" : "normal"}
                     onChange={(e) => {
                       const value = e.target.value;
@@ -394,7 +396,7 @@ function RoutinePicker({ s, routine, preview, groupId, select }: {
     const before = routine.groups[i].assigned;
     return g.groupId !== groupId && (g.assigned.length !== before.length || g.assigned.some((id) => !before.includes(id)));
   });
-  const racks = [...new Set(routine.flex.map(rackOf))];
+  const racks = [...new Set(routine.flex.map(physicalRackKey))];
   return (
     <div className="wm-picker">
       <div className="wm-line">
@@ -410,18 +412,20 @@ function RoutinePicker({ s, routine, preview, groupId, select }: {
         <button className="text-button" type="button" disabled={!selected.length} onClick={() => select([])}>清空</button>
       </div>
       {racks.map((rack) => {
-        const machines = routine.flex.filter((r) => rackOf(r) === rack);
+        const machines = routine.flex.filter((r) => physicalRackKey(r) === rack);
+        const sameNumber = routine.flex.some(r => physicalRackKey(r) !== rack && rackOf(r) === rackOf(machines[0]));
+        const name = sameNumber ? meetingRackLabel(rack, routine.flex) : rackOf(machines[0]) + "柜";
         const ids = machines.map((r) => r.id).filter((id) => !locked(id));
         const all = ids.every((id) => selected.includes(id));
         return (
           <div className="wm-pick-rack" key={rack}>
             <div>
-              <strong>{rack}柜</strong>
+              <strong>{meetingRackLabel(rack, routine.flex)}</strong>
               <button
                 type="button"
                 className="text-button"
                 disabled={!ids.length}
-                aria-label={rack + (all ? "柜取消全选" : "柜全选")}
+                aria-label={name + (all ? "取消全选" : "全选")}
                 onClick={() => choose(all
                   ? selected.filter((id) => !ids.includes(id))
                   : ids.length === current.count ? ids : [...new Set([...selected, ...ids])])}

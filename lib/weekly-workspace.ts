@@ -221,7 +221,7 @@ export function rebuildWorkspaceBookings(s: State, p: WeeklyPlan, now: string, a
     for (const piece of subtractRanges({ startAt, endAt: range.endAt }, w.suppressions.filter(x => x.resourceId === id && (!x.groupId || x.groupId === groupId)))) {
       const requestId = crypto.randomUUID();
       s.requests.push({ id: requestId, weeklyPlanId: p.id, weeklyDemandId: demandId, weeklySection, groupId, resourceIds: [id], ...piece, purpose, priority: "normal", status: "approved", applicantId: actor.userId, applicantName: actor.displayName, createdAt: now, reviewedAt: now, reviewer: actor.displayName, reviewNote: `${p.weekStart}周双流程排期；已确认发布` });
-      s.bookings.push({ id: crypto.randomUUID(), requestId, resourceId: id, groupId, ...piece, purpose, priority: "normal", status: "scheduled", parentId: "", createdAt: now, updatedAt: now });
+      s.bookings.push({ id: crypto.randomUUID(), requestId, resourceId: id, groupId, ...piece, purpose, priority: "normal", weeklyUse: weeklySection === "day" ? "regular" : "multi", status: "scheduled", parentId: "", createdAt: now, updatedAt: now });
     }
   };
   for (const row of day?.rows ?? []) for (const a of row.assignments) for (const piece of subtractRanges(workspaceRange(p), overlays.filter(x => x.resourceId === row.resourceId))) add(row.resourceId, a.groupId, a.purpose || "常态分配", a.demandId, piece, "day");

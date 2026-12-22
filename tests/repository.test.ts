@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { legacyPendingRequest } from "./legacy-request";
 import { readFile, readdir } from "node:fs/promises";
 import { Miniflare } from "miniflare";
 import { loadState, saveState } from "../lib/repository";
@@ -153,7 +154,7 @@ test("real D1 persistence, atomic rollback and concurrent writers", async () => 
         startAt: "2026-10-20T01:00:00.000Z",
         endAt: "2026-10-20T04:00:00.000Z",
         purpose: "任务A",
-        priority: "normal",
+        priority: "high",
       },
       now,
     );
@@ -167,7 +168,7 @@ test("real D1 persistence, atomic rollback and concurrent writers", async () => 
         startAt: "2026-10-20T02:00:00.000Z",
         endAt: "2026-10-20T05:00:00.000Z",
         purpose: "任务B",
-        priority: "normal",
+        priority: "high",
       },
       now,
     );
@@ -233,7 +234,7 @@ test("real D1 persistence, atomic rollback and concurrent writers", async () => 
     allocation = await loadState(db);
     for (const action of [
       { type: "request.create", resourceIds: allocation.resources.map(r => r.id), groupId: "g1", purpose: "整批预留",
-        priority: "normal", startAt: "2026-10-21T01:00:00.000Z", endAt: "2026-10-21T04:00:00.000Z" },
+        priority: "high", startAt: "2026-10-21T01:00:00.000Z", endAt: "2026-10-21T04:00:00.000Z" },
       { type: "request.review", approve: true, note: "整批批准" },
     ]) {
       const saved = mutate(allocation, admin, { ...action, ...(action.type === "request.review" ? { id: allocation.requests.at(-1)!.id } : {}) }, now);
@@ -328,7 +329,7 @@ test("legacy resource payloads default to exclusive; shared bookings persist for
     await saveState(db, s, next);
     s = await loadState(db);
     for (const groupId of ["g1", "g2"]) {
-      next = mutate(
+      next = legacyPendingRequest(
         s,
         admin,
         {
@@ -377,7 +378,7 @@ test("legacy resource payloads default to exclusive; shared bookings persist for
     await saveState(db, s, next);
     s = await loadState(db);
     assert.equal(s.groups.find(g => g.id === "g11")!.contactName, "平台接口人");
-    next = mutate(s, admin, { type: "request.create", groupId: "g11", resourceIds: ["legacy"],
+    next = legacyPendingRequest(s, admin, { type: "request.create", groupId: "g11", resourceIds: ["legacy"],
       startAt: "2026-10-20T01:00:00.000Z", endAt: "2026-10-20T04:00:00.000Z", purpose: "平台共享排期", priority: "normal" }, now);
     await saveState(db, s, next);
     s = await loadState(db);

@@ -197,7 +197,7 @@ export default function NpuLiveOverview({state, demo, groupId, onDetail}: {
             <tbody>{rows.map(r=><tr key={r.id}>
               <th scope="row"><button type="button" className="text-button" onClick={()=>onDetail(r.id)}>{r.ip||"查看机器"}</button>
                 <small>{r.rackTitle} · {r.slot===null?"节点未登记":`节点 ${locationNumber(r.slot)}`}</small></th>
-              <td><span className={`npu-live-state npu-live-state-${r.status}`}>{stateText[r.status]}</span>{(r.reason||r.shared)&&<small>{[r.reason,r.shared?"当前共用":""].filter(Boolean).join(" · ")}</small>}</td>
+              <td><span className={`npu-live-state npu-live-state-${r.status}`}>{stateText[r.status]}</span>{(r.reason||r.shared||r.exclusive)&&<small>{[r.reason,r.exclusive?"独占任务":r.shared?"当前共用":""].filter(Boolean).join(" · ")}</small>}</td>
               <td>{r.idle==null?"未知":`${r.idle} / ${r.expected}`}{!!r.cards.length && <CardStrip cards={r.cards}/>}</td>
               <td>{timestamp(r.until)}<small>还有 {Math.ceil((r.until - now) / minuteMs)} 分钟</small></td>
               {showUsage && <td>{r.values && r.gaps &&

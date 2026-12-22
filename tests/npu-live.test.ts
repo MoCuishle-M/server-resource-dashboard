@@ -21,6 +21,7 @@ const makeResource = (id: string, hidden = false): Resource => ({
 });
 const booking = (id: string, resourceId: string, from: number, until: number, groupId="g1", priority: Booking["priority"]="normal"): Booking => ({
   id, requestId:id, resourceId, startAt:iso(from), endAt:iso(until), groupId, priority, status:"scheduled",
+  weeklyUse: priority === "normal" ? "regular" : "multi",
   purpose:"", parentId:"", createdAt:iso(0), updatedAt:iso(0),
 });
 const request = (id: string, weeklySection?: "day"|"multi", sourceRequestId?: string) =>
@@ -30,7 +31,7 @@ const now = at(1200);
 const state = {...emptyState(), groups, resources:[makeResource("r1"),makeResource("r2"),makeResource("r3",true),makeResource("r4")],
   requests:[request("source","multi"),request("same-group-handoff",undefined,"source")],
   bookings:[
-    booking("daily","r1",960,1380), booking("same-group-handoff","r1",1260,1380),
+    booking("daily","r1",960,1380), {...booking("same-group-handoff","r1",1260,1380), weeklyUse: undefined},
     booking("other-group","r2",960,1380,"g2"), booking("hidden","r3",960,1380),
     booking("already-dedicated","r4",1100,1260,"g1","high"), booking("daily-4","r4",950,1400),
   ],
@@ -115,11 +116,12 @@ test("same-number cabinets in separate rooms can be enabled independently", () =
   assert.deepEqual(ids(on).sort(),["r1","r3"]);
 });
 
-test("ordinary availability stops at a same-group multi-node handoff and excludes currently dedicated machines", () =>{
+test("current use includes dedicated tasks, with a separate availability window at handoff", () =>{
   const data=liveView(state,actor,"g1",now,1,[],[]);
-  assert.deepEqual(data.machines.map(x=>[x.id,x.until,x.status]),[["r1",at(1260),"uncertain"]]);
+  assert.deepEqual(data.machines.map(x=>[x.id,x.until,x.status]),[["r1",at(1260),"uncertain"],["r4",at(1260),"uncertain"]]);
   assert.equal(data.machines[0].idle,null);
-  assert.deepEqual(liveView(state,actor,"g1",at(1260),1,[],[]).machines.map(x=>x.id),["r4"]);
+  assert.equal(data.machines[1].exclusive,true);
+  assert.deepEqual(liveView(state,actor,"g1",at(1260),1,[],[]).machines.map(x=>[x.id,x.exclusive]),[["r1",true],["r4",false]]);
 });
 
 test("the visible timeline uses the same handoff even when the multi-node source request is private", () => {
@@ -131,18 +133,18 @@ test("the visible timeline uses the same handoff even when the multi-node source
   const timeline = layoutGroupAvailability(visible.resources[0], visible.bookings, "g1",
     {startAt: iso(1200), endAt: iso(1380)});
   assert.deepEqual(timeline.map(row => [row.endAt, row.available, row.reason]),
-    [[iso(1260), true, ""], [iso(1380), false, "多机任务占用"]]);
+    [[iso(1260), true, ""], [iso(1380), false, "独占任务占用"]]);
   assert.equal(liveView(mixed, actor, "g1", now, 1, [], []).machines[0].until, Date.parse(timeline[0].endAt));
 });
 
 test("visitors and signed-in users can read the selected group without exposing hidden servers", async () =>{
   const db = {prepare(){throw Error("telemetry must not be queried");}} as unknown as D1Database;
   const member: Actor = {...actor,role:"member",groupId:""};
-  assert.deepEqual(liveView(state, visitor, "g1", now, 1, [], []).machines.map(row => row.id), ["r1"]);
+  assert.deepEqual(liveView(state, visitor, "g1", now, 1, [], []).machines.map(row => row.id), ["r1","r4"]);
   assert.deepEqual(liveView(state, visitor, "g2", now, 1, [], []).machines.map(row => row.id), ["r2"]);
   assert.deepEqual(liveView(state, member, "g2", now, 1, [], []).machines.map(row => row.id), ["r2"]);
   assert.deepEqual(liveView(state, actor, "g2", now, 1, [], []).machines.map(row => row.id), ["r2"]);
-  assert.deepEqual(liveView(state, member, "g1", now, 1, [], []).machines.map(row => row.id), ["r1"]);
+  assert.deepEqual(liveView(state, member, "g1", now, 1, [], []).machines.map(row => row.id), ["r1","r4"]);
   await assert.rejects(readLive(db,state,visitor,new URL("https://example.test/api/npu-live"),now),{status:400});
   await assert.rejects(readLive(db,state,member,new URL("https://example.test/api/npu-live"),now),{status:400});
   const url = new URL("https://example.test/api/npu-live?group=all");
@@ -160,7 +162,7 @@ test("admin overall view counts a shared machine and overlapping observations on
   }}] satisfies Parameters<typeof liveView>[5];
   const data = liveView(sharedState,admin,"",now,1,days,[]);
   assert.equal(data.group,"all");
-  assert.deepEqual(data.machines.map(row=>row.id),["r1","r2","r3"]);
+  assert.deepEqual(data.machines.map(row=>row.id),["r1","r2","r3","r4"]);
   const first = data.machines[0];
   assert.deepEqual(first.groupNames,["g1","g2"]);
   assert.equal(first.shared,true);
@@ -219,7 +221,7 @@ test("live D1 query preserves inherited task sections while omitting unrelated h
     const url = new URL("https://example.test/api/npu-live?group=g1");
     for (const user of [visitor, {...visitor, role:"member" as const}]) {
       const response = await readLive(db, liveState, user, url, now);
-      assert.deepEqual(response.machines.map(row => [row.id, row.until, row.idle]), [["r1", at(1260), 1]]);
+      assert.deepEqual(response.machines.map(row => [row.id, row.until, row.idle]), [["r1", at(1260), 1],["r4", at(1260), null]]);
       for (const field of ["mean", "values", "gaps"]) assert(!(field in response.machines[0]));
     }
     for (const user of [actor, {...actor, role:"admin" as const}]) {

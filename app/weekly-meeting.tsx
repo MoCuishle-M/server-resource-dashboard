@@ -19,6 +19,8 @@ import {
   meetingStage,
   machineLabel,
   rackOf,
+  physicalRackKey,
+  meetingRackLabel,
   shiftSlots,
 } from "@/lib/weekly-meeting";
 import {
@@ -454,7 +456,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
       ? [...new Set(publishedDay.filter((b) => b.groupId === g.groupId).map((b) => b.resourceId))]
       : [...g.reserved, ...g.assigned];
   const reservedRacks = enabledReservedRacks(s, p);
-  const isProtected = (id: string) => s.resources.some((r) => r.id === id && reservedRacks.includes(rackOf(r)));
+  const isProtected = (id: string) => s.resources.some((r) => r.id === id && reservedRacks.includes(physicalRackKey(r)));
   const dayLabels = (ids: string[], groupId: string) => ids.map((id) => {
     const peers = sec.published
       ? [...new Set(publishedDay.filter((b) => b.resourceId === id && b.groupId !== groupId &&
@@ -464,7 +466,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     return resourceNames(s, [id]) + (peers.length ? "（与" + peers.map((x) => groupName(s, x)).join("、") + "共用）" : "");
   }).join("、");
   const reservedCount = (p.resourceIds ?? []).filter(isProtected).length;
-  const rackLabel = reservedSummary(reservedRacks, reservedCount);
+  const rackLabel = reservedSummary(reservedRacks.map(id => meetingRackLabel(id, s.resources)), reservedCount);
   const board = multi
     ? result.slots.map((row) => {
         const published = result.demands.filter(
@@ -1218,11 +1220,11 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   </>}
                 </div>
                 {edit.manual && !choices.length && <small>所选时段没有可选机器</small>}
-                {[...new Set(choices.map(rackOf))].map(rack => (
+                {[...new Set(choices.map(physicalRackKey))].map(rack => (
                   <div key={rack} className="wm-pick-rack">
-                    <strong>{/^\d+$/.test(rack) ? rack + "柜" : rack}</strong>
+                    <strong>{meetingRackLabel(rack, choices)}</strong>
                     <div className="wm-pick-grid">
-                      {choices.filter(r => rackOf(r) === rack).map(r => (
+                      {choices.filter(r => physicalRackKey(r) === rack).map(r => (
                         <button key={r.id} type="button" title={machineLabel(r)} aria-pressed={picked.includes(r.id)}
                           onClick={() => setEdit({ ...edit, manual: picked.includes(r.id) ? picked.filter(id => id !== r.id) : [...picked, r.id] })}>
                           <span>{machineLabel(r)}</span><small>{result.capacityOf([r.id])} 卡</small>

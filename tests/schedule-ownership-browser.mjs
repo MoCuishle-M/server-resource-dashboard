@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { chromium, expect } from "playwright/test";
+
+const bundled = await build({
+  stdin: {
+    contents: 'export { demoState, demoAdmin } from "./lib/demo"; export { mutate, serializePublic } from "./lib/domain";',
+    resolveDir: process.cwd(),
+  },
+  bundle: true, platform: "node", format: "esm", write: false,
+});
+const { demoState, demoAdmin, mutate, serializePublic } = await import(
+  "data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"),
+);
+const now = "2026-12-13T01:00:00.000Z";
+let state = demoState();
+const resource = {
+  ...state.resources[0], id: "ownership-node", ip: "192.0.2.222",
+  status: "available", hidden: false, deleted: false,
+};
+state.resources = [resource];
+const routine = {
+  ...state.requests[0], id: "base", weeklySection: "day", groupId: "g1",
+  resourceIds: [resource.id], priority: "normal", status: "approved",
+  startAt: "2026-12-13T00:00:00.000Z", endAt: "2026-12-20T00:00:00.000Z", purpose: "常态分配",
+};
+const legacyTask = {
+  ...routine, id: "old-task", weeklySection: undefined, groupId: "g2",
+  startAt: "2026-12-13T04:00:00.000Z", endAt: "2026-12-13T06:00:00.000Z",
+  purpose: "历史负载均衡测试",
+};
+state.requests = [routine, legacyTask];
+state.bookings = state.requests.map(request => ({
+  ...state.bookings[0], id: request.id, requestId: request.id, resourceId: resource.id,
+  groupId: request.groupId, priority: request.priority, status: "scheduled",
+  startAt: request.startAt, endAt: request.endAt, purpose: request.purpose,
+}));
+state.weeklyPlans = [];
+const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome" });
+
+try {
+  const page = await browser.newPage({ viewport: { width: 1354, height: 1253 } });
+  await page.clock.setFixedTime(new Date(now));
+  const publicState = () => serializePublic(state, demoAdmin, now, true);
+  await page.route("**/api/state", route => route.fulfill({ json: publicState() }));
+  await page.route("**/api/npu-live/fleet", route => route.fulfill({ json: [] }));
+  await page.route("**/api/action", route => {
+    const action = route.request().postDataJSON();
+    if (action.type === "request.create") {
+      assert.equal(action.priority, "high");
+    }
+    state = mutate(state, demoAdmin, action, now);
+    return route.fulfill({ json: publicState() });
+  });
+  await page.goto(process.env.BASE_URL ?? "http://127.0.0.1:5173");
+  await page.getByRole("button", { name: "使用排期", exact: true }).click();
+  const row = page.locator(".schedule-table tbody tr").filter({
+    has: page.getByRole("button", { name: "查看服务器 192.0.2.222 详情", exact: true }),
+  });
+  const usage = row.locator(".schedule-usage-cell");
+  await expect(usage).toContainText(state.groups[0].name);
+  await expect(usage).not.toContainText(state.groups[1].name);
+  await expect(row.locator(".timeline-booking")).toContainText("历史负载均衡测试");
+  const filter = page.getByLabel("排期组筛选", { exact: true });
+  await filter.selectOption("g2");
+  await expect(usage).toContainText(state.groups[0].name);
+  await expect(usage).not.toContainText(state.groups[1].name);
+  await filter.selectOption("");
+
+  await page.getByRole("button", { name: "申请资源", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "申请服务器资源", exact: true });
+  const priority = dialog.getByLabel("任务优先级", { exact: true });
+  assert.deepEqual(await priority.locator("option").evaluateAll(options => options.map(option => option.value)), ["high", "urgent"]);
+  await expect(priority).toHaveValue("high");
+  await dialog.getByLabel("开始时间 *", { exact: true }).fill("2026-12-13T15:00");
+  await dialog.getByLabel("结束时间 *", { exact: true }).fill("2026-12-13T16:00");
+  await dialog.getByRole("checkbox", { name: "全选当前筛选结果" }).check();
+  await dialog.getByLabel("任务用途").fill("浏览器独占任务验证");
+  await dialog.getByRole("button", { name: "提交申请", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  assert.equal(state.requests.at(-1).exclusiveUse, true);
+  console.log("PASS: routine ownership, historical task display, exclusive request form");
+} finally {
+  await browser.close();
+}

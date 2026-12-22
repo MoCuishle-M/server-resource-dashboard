@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { legacyPendingRequest } from "./legacy-request";
 import {
   activeBookings,
   approvalConflicts,
@@ -49,7 +50,7 @@ const row = {
   status: "available",
 };
 const apply = (s: State, a: Record<string, unknown>, who = admin) =>
-  mutate(s, who, a as never, now);
+  a.type === "request.create" ? legacyPendingRequest(s, who, a as never, now) : mutate(s, who, a as never, now);
 function setup() {
   return apply(emptyState(), { type: "resource.save", resource: row });
 }
@@ -129,7 +130,7 @@ test("late approval accepts remaining time and preserves the original plan and a
   const startAt = "2026-10-20T10:00:00.000Z", endAt = "2026-10-20T14:00:00.000Z";
   const reviewed = "2026-10-20T11:00:00.000Z";
   const pending = mutate(base, contact, { type: "request.create", resourceIds: [base.resources[0].id],
-    startAt, endAt, priority: "normal", purpose: "17:47申请18点使用" }, submitted);
+    startAt, endAt, priority: "high", purpose: "17:47申请18点使用" }, submitted);
   const s = mutate(pending, admin, { type: "request.review", id: pending.requests[0].id, approve: true }, reviewed);
   assert.equal(s.requests[0].status, "approved");
   assert.equal(s.requests[0].startAt, startAt);

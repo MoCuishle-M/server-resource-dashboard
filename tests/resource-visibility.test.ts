@@ -16,7 +16,7 @@ function setup() {
   return s;
 }
 function request(s: State, resourceIds: string[], purpose = "训练任务") {
-  return apply(s, { type: "request.create", groupId: "g1", resourceIds, startAt: "2026-10-21T01:00:00.000Z", endAt: "2026-10-21T11:00:00.000Z", purpose, priority: "normal" });
+  return apply(s, { type: "request.create", groupId: "g1", resourceIds, startAt: "2026-10-21T01:00:00.000Z", endAt: "2026-10-21T11:00:00.000Z", purpose, priority: "high" });
 }
 test("unavailable resources reject applications/approval and changing booked servers is atomic", () => {
   let s = setup();
@@ -64,7 +64,7 @@ test("server serialization hides inventory, mixed requests and related audits fo
   assert.deepEqual(full.audits, s.audits);
   assert.throws(() => apply(s, { type: "request.cancel", id: mixed }, contact), /管理员处理/);
   assert.throws(() => apply(s, { type: "request.cancelPartial", id: mixed, resourceIds: [s.resources[0].id], startAt: "2026-10-21T02:00:00.000Z", endAt: "2026-10-21T03:00:00.000Z", note: "越权调整" }, contact), /管理员处理/);
-  assert.throws(() => apply(s, { type: "request.create", resourceIds: [secret.id], startAt: "2026-10-21T02:00:00.000Z", endAt: "2026-10-21T03:00:00.000Z", purpose: "伪造IP搜索结果", priority: "normal" }, contact), /不存在或不可见/);
+  assert.throws(() => apply(s, { type: "request.create", resourceIds: [secret.id], startAt: "2026-10-21T02:00:00.000Z", endAt: "2026-10-21T03:00:00.000Z", purpose: "伪造IP搜索结果", priority: "high" }, contact), /不存在或不可见/);
   s = apply(s, { type: "resource.bulkUpdate", ids: [secret.id], changes: { hidden: false } });
   assert.equal(serializePublic(s, contact, now, true).requests.length, 2);
   assert.equal(serializePublic(s, contact, now, true).bookings.length, 2);

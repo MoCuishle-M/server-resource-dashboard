@@ -102,11 +102,11 @@ try {
   const handoff = { ...state.requests[0], id: "multi-handoff", groupId, resourceIds: [resource.id],
     weeklySection: "multi", priority: "normal", startAt: at("11:00"), endAt: at("11:50") };
   const ordinary = { ...state.bookings[0], id: "ordinary", requestId: "ordinary-request",
-    resourceId: resource.id, groupId, priority: "normal", status: "scheduled", startAt: at("10:00"), endAt: at("11:50") };
+    resourceId: resource.id, groupId, priority: "normal", weeklyUse: "regular", status: "scheduled", startAt: at("10:00"), endAt: at("11:50") };
   const hiddenResource = { ...resource, id: "hidden-node", ip: "192.0.2.200", name: "柜09-CPU2", hidden: true };
   state.resources = [resource, pendingResource, hiddenResource];
   state.requests = [handoff];
-  state.bookings = [ordinary, { ...ordinary, id: "multinode", requestId: handoff.id, startAt: handoff.startAt },
+  state.bookings = [ordinary, { ...ordinary, id: "multinode", requestId: handoff.id, weeklyUse: "multi", startAt: handoff.startAt },
     { ...ordinary, id: "pending", groupId: pendingGroup, resourceId: pendingResource.id, startAt: at("10:44") }];
   const latest = [{ resourceId: resource.id, expected: 8, snapshot: { at: now - 30_000,
     cards: Array.from({ length: 4 }, (_, i) => ({ key: `${i}-0`, state: "idle", util: 0, hbm: 0 })) } }];
@@ -150,7 +150,7 @@ try {
   await expect(currentUse.getByText("状态待确认", { exact: true })).toBeVisible();
   await expect(currentUse.getByText(/11:00/)).toBeVisible();
   await expect(livePage.locator(".timeline-ordinary.is-available")).toHaveAttribute("aria-label", /10:00 — .*11:00$/);
-  await expect(livePage.getByRole("button", { name: /普通时段不可用.*11:00.*11:50.*多机任务占用/ })).toBeVisible();
+  await expect(livePage.getByRole("button", { name: /常态时段不可用.*11:00.*11:50.*独占任务占用/ })).toBeVisible();
   const history = currentUse.getByRole("columnheader", { name: "近 1 小时卡占用" });
   await expect(history).toBeVisible();
   await livePage.getByLabel("排期组筛选", { exact: true }).selectOption(pendingGroup);

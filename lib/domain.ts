@@ -17,7 +17,7 @@ import { reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-p
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
 import { applyWeeklyExcelAction } from "./weekly-excel-actions";
-import { bookingAvailability, bookingOutranks, displacesBooking, priorityLabel, priorityRank } from "./priority";
+import { bookingAvailability, bookingOutranks, classifyBookings, displacesBooking, isRoutineBooking, priorityLabel, priorityRank } from "./priority";
 import { intakeScheduleSummary } from "./weekly-intake";
 import { priorityAdjustmentPlan } from "./priority-adjustment";
 import { currentGroupContacts } from "./group-contact";
@@ -75,7 +75,7 @@ export function activeBookings(s: State, now: string) {
 }
 function effectiveBookings(s: State, now: string, include: (id: string) => boolean) {
   const resources = new Map(s.resources.map(r => [r.id, r]));
-  const current = s.bookings.filter(b => include(b.resourceId) && b.status === "scheduled" && b.startAt <= now && b.endAt > now
+  const current = classifyBookings(s.bookings, s.requests).filter(b => include(b.resourceId) && b.status === "scheduled" && b.startAt <= now && b.endAt > now
     && !currentTimeBlock(resources.get(b.resourceId), now));
   const byResource = new Map<string, Booking[]>();
   for (const b of current) {
@@ -89,13 +89,16 @@ function effectiveBookings(s: State, now: string, include: (id: string) => boole
 export function resourceSharingMode(resource?: Pick<Resource, "sharingMode">) {
   return resource?.sharingMode ?? "exclusive";
 }
+
 const exclusiveWeeklyRequest = (r?: UsageRequest) => r?.weeklySection === "multi" || r?.weeklyExclusive;
 
 export function approvalConflicts(s: State, request: UsageRequest, notBefore?: string) {
   const range = notBefore && request.startAt < notBefore ? { ...request, startAt: notBefore } : request;
   if (range.endAt <= range.startAt) return [];
-  return s.bookings.filter(b => {
+  return classifyBookings(s.bookings, s.requests).filter(b => {
     if (b.status !== "scheduled" || !request.resourceIds.includes(b.resourceId) || !overlaps(b, range)) return false;
+    if (isRoutineBooking(b) && (request.exclusiveUse || request.priority !== "normal")) return false;
+    if (request.exclusiveUse || b.weeklyUse === "multi") return true;
     return b.sharedRoutine || resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) === "exclusive"
       || exclusiveWeeklyRequest(request) || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId))
       || (priorityRank[b.priority] < priorityRank[request.priority] && displacesBooking(b, s.bookings, range));
@@ -125,7 +128,8 @@ export function groupUsage(s: State, groupId: string, now: string) {
       .map((b) => b.resourceId),
   ).size;
   const byResource = new Map<string, { start: number; end: number }[]>();
-  for (const b of s.bookings) {
+  const bookings = classifyBookings(s.bookings, s.requests);
+  for (const b of bookings) {
     if (
       excluded.has(b.resourceId) || b.groupId !== groupId ||
       !["scheduled", "released"].includes(b.status) ||
@@ -133,7 +137,7 @@ export function groupUsage(s: State, groupId: string, now: string) {
     )
       continue;
     const ranges = byResource.get(b.resourceId) ?? [];
-    for (const segment of bookingAvailability(b, s.bookings,
+    for (const segment of bookingAvailability(b, bookings,
       resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) === "shared",
       s.resources.find(r => r.id === b.resourceId)?.timeBlocks)) {
       if (!segment.blockedBy.length && !segment.blockedByTimeBlocks.length && segment.startAt < now) ranges.push({
@@ -205,6 +209,7 @@ export function mutate(
   now = new Date().toISOString(),
 ): State {
   const s: State = structuredClone(original);
+  s.bookings = classifyBookings(s.bookings, s.requests);
   const admin = actor.role === "admin";
   const contact = admin || actor.role === "contact";
   function needAdmin() {
@@ -284,7 +289,8 @@ export function mutate(
       validateTimeBlocks(resource, { startAt, endAt });
       if (s.bookings.some(b => b.resourceId === id && b.requestId !== r.id
         && b.status === "scheduled" && overlaps(b, { startAt, endAt })
-        && (b.sharedRoutine || resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
+        && !(isRoutineBooking(b) && (r.exclusiveUse || r.priority !== "normal"))
+        && (r.exclusiveUse || b.weeklyUse === "multi" || b.sharedRoutine || resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
           || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId)) || priorityRank[b.priority] !== priorityRank[r.priority])))
         fail(`${resource.name} 在延长时段已有预约，请调整结束时间或先协调资源`, 409);
     }
@@ -915,7 +921,7 @@ export function mutate(
       if (Date.parse(endAt) - Date.parse(startAt) > 366 * 86400000)
         fail("单次预约最长366天");
       for (const id of resourceIds) validateTimeBlocks(s.resources.find(r => r.id === id)!, { startAt, endAt });
-      if (!["normal", "high", "urgent"].includes(action.priority as string))
+      if (!["high", "urgent"].includes(action.priority as string))
         fail("任务优先级不正确");
       const r: UsageRequest = {
         id: crypto.randomUUID(),
@@ -925,6 +931,7 @@ export function mutate(
         endAt,
         purpose: text(action.purpose, "任务用途", 1000),
         priority: action.priority as Priority,
+        exclusiveUse: true,
         status: "pending",
         applicantId: actor.userId,
         applicantName: actor.displayName,
@@ -978,7 +985,7 @@ export function mutate(
             fail("只能抢占优先级低于当前任务的预约", 409);
           for (const b of conflicts) {
             const old = { ...b };
-            if (b.sharedRoutine || resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
+            if (r.exclusiveUse || b.weeklyUse === "multi" || isRoutineBooking(b) || b.sharedRoutine || resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
               audit("高优任务抢占", "booking", b.id,
                 `${s.resources.find(x => x.id === b.resourceId)!.name}：低优排期保留，重叠时段暂不可用：${note}`,
                 old, { booking: b, blockedByRequestId: r.id, startAt: effectiveStart > b.startAt ? effectiveStart : b.startAt,
@@ -1023,6 +1030,7 @@ export function mutate(
             endAt: r.endAt,
             purpose: r.purpose,
             priority: r.priority,
+            ...(r.exclusiveUse ? { weeklyUse: "multi" as const } : {}),
             status: "scheduled",
             parentId: "",
             createdAt: now,
@@ -1083,7 +1091,8 @@ export function mutate(
       const r = findRequest();
       if (!["pending", "approved"].includes(r.status) || r.endAt <= now) fail("只能调整尚未结束的待审批申请或已批准排期", 409);
       if (r.pendingExtension) fail("请先处理待审批续期申请，再调整优先级", 409);
-      if (!["normal", "high", "urgent"].includes(action.priority as string)) fail("优先级不正确");
+      const exclusive = r.exclusiveUse || r.weeklySection === "multi";
+      if (!(exclusive ? ["high", "urgent"] : ["normal", "high", "urgent"]).includes(action.priority as string)) fail("优先级不正确");
       const priority = action.priority as Priority;
       if (r.priority === priority) fail("优先级未发生变化");
       const resourceIds = ids(action.resourceIds, "需要调整的服务器");
@@ -1110,6 +1119,10 @@ export function mutate(
       const oldBookings = structuredClone(bookings);
       const plan = priorityAdjustmentPlan(s.bookings, r.id, resourceIds, priority, now);
       if (!plan.length) fail("所选服务器已无可调整的排期", 409);
+      if (exclusive && plan.some(change => s.bookings.some(b => b.requestId !== r.id &&
+        b.resourceId === change.booking.resourceId && b.status === "scheduled" &&
+        !isRoutineBooking(b) && b.priority === priority && overlaps(b, change))))
+        fail("调整后与其他同级独占任务重叠，请先协调时段", 409);
       let target = r;
       if (resourceIds.length < r.resourceIds.length) {
         target = { ...r, id: crypto.randomUUID(), sourceRequestId: r.sourceRequestId ?? r.id,
@@ -1277,6 +1290,7 @@ export function serializePublic(
 ) {
   const weekly = visibleWeeklyState(s, actor);
   const originalPlans = new Map(s.weeklyPlans.map(plan => [plan.id, plan]));
+  s = { ...s, bookings: classifyBookings(s.bookings, s.requests) };
   const isDedicated = dedicatedBooking(s.requests);
   s = visibleResourceState(s, actor);
   const visibleRacks = actor.role !== "admin" && s.settings.excludedRacks ? inventoryRacks(s.resources) : null;
