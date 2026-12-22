@@ -883,9 +883,10 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                                 const waiting = !d.publishedAt && !result.assignments.has(d.id);
                                 const label = d.publishedAt ? publishedGroups(d) : names(d.groupId);
                                 const stateLabel = (d.high ? " 高优" : "") + (waiting ? " 待协调" : "");
+                                const count = d.publishedAt ? publishedCount(d.id, slot) : (d.negotiated ?? d.desired);
                                 // The card clips long titles, so hovering shows the whole task.
                                 const preview = [
-                                  label + " · " + (d.negotiated ?? d.desired) + unit + stateLabel,
+                                  label + " · " + count + unit + stateLabel,
                                   d.title,
                                   slotLabel(slot),
                                   d.operator?.name && "使用人 " + d.operator.name,
@@ -941,7 +942,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                                         <GripVertical size={12} />
                                       ) : null}
                                       <span>{label}</span>
-                                      <b>{d.publishedAt ? publishedCount(d.id, slot) : (d.negotiated ?? d.desired)}</b>
+                                      <b>{count}</b>
                                     </span>
                                     <span className="wm-chip-title">{d.title}</span>
                                   </button>

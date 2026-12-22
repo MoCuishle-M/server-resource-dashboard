@@ -21,6 +21,7 @@ test("a patch carries only the rows a write changed, added or removed", () => {
   assert.deepEqual(patch.resources?.map((r) => r.id), ["r2", "r4"]);
   assert.deepEqual(patch.removed.resources, ["r3"]);
   assert.equal(patch.revision, 7);
+  assert.equal(patch.baseRevision, before.revision);
   assert.deepEqual(patch.bookings, []);
   assert.deepEqual(patch.removed.bookings, undefined);
 });
@@ -33,6 +34,7 @@ test("applying a patch reproduces the full response the server would have sent",
   assert.deepEqual(byId(merged), byId(after));
   assert.equal(merged.revision, after.revision);
   assert.equal("patch" in merged, false);
+  assert.equal("baseRevision" in merged, false);
   assert.equal("removed" in merged, false);
 });
 

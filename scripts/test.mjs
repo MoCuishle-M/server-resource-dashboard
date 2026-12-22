@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 mkdirSync(".sites-runtime/tests", { recursive: true });
-for (const name of ["domain", "repository", "bulk-import", "schedule", "schedule-move", "resource-search", "settings", "audit-search", "lingshu", "resource-visibility", "request-draft", "request-assignment", "request-priority", "fault-extension", "resource-time-blocks", "weekly", "weekly-table", "weekly-workspace", "weekly-excel", "npu-usage", "npu-live"])
+for (const name of ["domain", "repository", "bulk-import", "schedule", "schedule-move", "resource-search", "settings", "audit-search", "lingshu", "resource-visibility", "request-draft", "request-assignment", "request-priority", "fault-extension", "resource-time-blocks", "weekly", "weekly-table", "weekly-workspace", "weekly-excel", "npu-usage", "npu-live", "state-patch", "state-sync"])
   await build({
     entryPoints: [`tests/${name}.test.ts`],
     bundle: true,
@@ -36,6 +36,8 @@ const result = spawnSync(
     ".sites-runtime/tests/weekly-table.test.mjs",
     ".sites-runtime/tests/npu-usage.test.mjs",
     ".sites-runtime/tests/npu-live.test.mjs",
+    ".sites-runtime/tests/state-patch.test.mjs",
+    ".sites-runtime/tests/state-sync.test.mjs",
   ],
   { stdio: "inherit", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
 );
