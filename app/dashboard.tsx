@@ -69,6 +69,7 @@ import { currentTimeBlock, overlappingTimeBlocks, timeBlockTitle } from "@/lib/r
 import type { ResourceTimeBlock } from "@/lib/types";
 import ListPagination, { useListPagination } from "./list-pagination";
 import AuditDiff from "./audit-diff";
+import { applyStatePatch, type StatePatch } from "@/lib/state-patch";
 import type { TimelineRange } from "@/lib/schedule";
 import { resourceSearch } from "@/lib/resource-search";
 import { auditRange, auditTime, filterAudits, type AuditRange } from "@/lib/audit-search";
@@ -390,8 +391,10 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   // The revision the server last confirmed, and whether a write is in flight.
   const liveRevision = useRef(-1);
   const busyRef = useRef(false);
-  function adopt(next: PublicState) {
+  const loadedAt = useRef(0);
+  function adopt(next: PublicState, full = false) {
     liveRevision.current = next.revision;
+    if (full) loadedAt.current = Date.now();
     setS(next);
   }
   async function refresh(initial = false) {
@@ -408,7 +411,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
         const r = await fetch("/api/state", { cache: "no-store" });
         const data = (await r.json()) as PublicState & { error?: string };
         if (!r.ok) throw new Error(data.error);
-        adopt(data);
+        adopt(data, true);
       }
       setError("");
     } catch (e) {
@@ -421,6 +424,9 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   async function poll() {
     if (demo || busyRef.current) return;
     if (liveRevision.current < 0) return refresh();
+    // Patched writes keep the page in step; reload in full now and then so a
+    // missed entity cannot linger.
+    if (Date.now() - loadedAt.current > 600000) return refresh();
     try {
       const r = await fetch("/api/revision", { cache: "no-store" });
       if (!r.ok) return;
@@ -492,10 +498,12 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ...action, revision: s.revision }),
         });
-        const d = (await r.json()) as PublicState & { error?: string };
+        const d = (await r.json()) as (PublicState | StatePatch) & { error?: string };
         if (!r.ok) throw new Error(d.error);
-        // A write returns only the records it just wrote to the audit trail.
-        next = { ...d, audits: mergeAudits(s.audits, d.audits) };
+        // A write returns only the entities it changed; fold them into the page.
+        next = "patch" in d && d.patch
+          ? applyStatePatch(s, d as StatePatch)
+          : { ...(d as PublicState), audits: mergeAudits(s.audits, (d as PublicState).audits ?? []) };
       }
       adopt(next);
       setClock(next.now);

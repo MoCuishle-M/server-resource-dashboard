@@ -4,7 +4,8 @@ import { DomainError, mutate, serializePublic } from "./domain";
 import { hasExcelEntries } from "./weekly-meeting";
 import { enrollAdmin } from "./admin-enrollment";
 import { loadAuditDetail, loadCurrentUseState, loadState, saveState } from "./repository";
-import type { Action, Actor } from "./types";
+import { statePatch } from "./state-patch";
+import type { Action, Actor, State } from "./types";
 export async function context({ currentUseSince, includeAudits = true }: {
   currentUseSince?: string;
   includeAudits?: boolean;
@@ -108,11 +109,12 @@ export async function act(request: Request) {
   }
   const next = mutate(c.s, c.actor, a);
   await saveState(c.db, c.s, next);
-  return serializePublic(
-    { ...next, audits: next.audits.map((x) => ({ ...x, detail: !!x.before, before: "", after: "" })) },
-    c.actor,
-    new Date().toISOString(),
-    c.adminConfigured,
+  const now = new Date().toISOString();
+  const view = (state: State) => serializePublic(state, c.actor, now, c.adminConfigured);
+  // Send the entities this write changed, not the whole site.
+  return statePatch(
+    view(c.s),
+    view({ ...next, audits: next.audits.map((x) => ({ ...x, detail: !!x.before, before: "", after: "" })) }),
   );
 }
 export function errorResponse(e: unknown) {

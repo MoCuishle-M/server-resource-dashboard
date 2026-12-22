@@ -21,8 +21,9 @@ export type AuditAccess = "full" | "list" | "summary" | "none";
 
 // Change snapshots dominate the audit payloads, and only an admin opening one
 // record needs them. List reads drop them and flag the rows that have one.
-const auditListPayload = `json_set(json_remove(payload, '$.before', '$.after'), '$.detail',
-  json_extract(payload, '$.before') IS NOT NULL AND json_extract(payload, '$.before') <> '')`;
+const auditListPayload = `json_set(payload, '$.detail',
+  json_extract(payload, '$.before') IS NOT NULL AND json_extract(payload, '$.before') <> '',
+  '$.before', '', '$.after', '')`;
 
 async function loadTable(db: D1Database, table: typeof tables[number], auditAccess: AuditAccess): Promise<unknown[]> {
   const name = tableName(table);
