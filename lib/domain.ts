@@ -11,7 +11,7 @@ import type {
 import { lingshuStatusLabels, platformGroup, PLATFORM_GROUP_ID, resourceLingshuStatus } from "./lingshu";
 import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
-import { excludedRacks, inventoryRacks, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
+import { concreteExcludedRacks, excludedRacks, inventoryRacks, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
 import { reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
@@ -447,14 +447,15 @@ export function mutate(
   }
   if (action.type.startsWith("weekly.")) {
     const inventory = s.resources;
-    const legacy = !action.type.startsWith("weekly.meeting.");
-    if (legacy) s.resources = legacyPlanningResources(s);
+    // Clearing only releases bookings and must work on disabled cabinets as well.
+    const constrainLegacyAllocation = !action.type.startsWith("weekly.meeting.") && action.type !== "weekly.table.clear";
+    if (constrainLegacyAllocation) s.resources = legacyPlanningResources(s);
     if (action.type.startsWith("weekly.v3.")) applyWeeklyExcelAction(s, actor, action, now, { fail, audit });
     else if (action.type !== "weekly.meeting.start" && action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("该周的排期方式已更新，请重新打开计划", 409);
     else if (action.type.startsWith("weekly.v2.")) applyWorkspaceAction(s, actor, action, now, { fail, audit });
     else if (action.type.startsWith("weekly.table.")) applyWeeklyTableAction(s, actor, action, now, { fail, audit });
     else applyWeeklyAction(s, actor, action, now, { fail, audit });
-    if (legacy) {
+    if (constrainLegacyAllocation) {
       s.resources = inventory;
       const excluded = excludedResourceIds(s);
       const outside = (state: State) => state.bookings.filter(b => excluded.has(b.resourceId));
@@ -500,11 +501,12 @@ export function mutate(
       const changes = action.changes;
       if (!Array.isArray(changes) || !changes.length || changes.length > racks.size) fail("请选择要调整的机柜");
       const before = excludedRacks(s.settings);
-      const excluded = new Set(before);
+      const excluded = new Set(concreteExcludedRacks(s.settings, s.resources));
       const changed = new Set<string>();
       const summary: string[] = [];
       for (const change of changes) {
-        const rack = racks.get(change?.key);
+        const aliases = [...racks.values()].filter(r => r.legacyKey === change?.key);
+        const rack = racks.get(change?.key) ?? (aliases.length === 1 ? aliases[0] : undefined);
         if (!rack || typeof change.visible !== "boolean" || changed.has(rack.key))
           fail("机柜选择无效，请刷新后重试");
         changed.add(rack.key);
@@ -1290,7 +1292,7 @@ export function serializePublic(
       ? { ...booking, dedicated: true as const } : booking),
     settings: actor.role === "admin" ? s.settings : {
       announcement: s.settings.announcement, authorSignature: s.settings.authorSignature,
-      ...(visibleRacks && { excludedRacks: excludedRacks(s.settings).filter(rack => visibleRacks.has(rack)) }),
+      ...(visibleRacks && { excludedRacks: concreteExcludedRacks(s.settings, s.resources).filter(rack => visibleRacks.has(rack)) }),
     },
     invitations: actor.role === "admin" ? s.invitations : [],
     accounts:

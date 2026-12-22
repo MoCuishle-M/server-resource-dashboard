@@ -132,3 +132,24 @@ test("blue cabinet04 uses site scope for every role, including mixed requests", 
   for (const actor of roles) assert.deepEqual(enabled(disabled, actor), [s.resources[0].id]);
   assert.deepEqual(disabled.bookings, s.bookings);
 });
+
+test("administrator can clear a disabled cabinet without touching another machine or restoring the cleared booking", () => {
+  let s = setup();
+  const [first, second] = s.resources;
+  Object.assign(first, {zone:"blue",rack:"计算柜13"});
+  Object.assign(second, {zone:"blue",rack:"计算柜14"});
+  s = request(s,[first.id,second.id]);
+  s = apply(s,{type:"request.review",id:s.requests[0].id,approve:true});
+  s = apply(s,{type:"site.racks",changes:[{key:"blue:A5:13",visible:false}]});
+  assert.throws(() => request(s,[first.id]),/未启用/);
+  const clock = "2026-10-21T02:00:00.000Z";
+  const clear = {type:"weekly.table.clear",resourceIds:[first.id],reason:"管理员清空停用机柜"};
+  assert.throws(() => mutate(s,contact,clear,clock),{status:403});
+  const cleared = mutate(s,admin,clear,clock);
+  const old = cleared.bookings.find(b=>b.resourceId===first.id)!;
+  assert.equal(old.endAt,clock);
+  assert.equal(old.status,"released");
+  assert.deepEqual(cleared.bookings.find(b=>b.resourceId===second.id),s.bookings.find(b=>b.resourceId===second.id));
+  const enabled = apply(cleared,{type:"site.racks",changes:[{key:"blue:A5:13",visible:true}]});
+  assert.deepEqual(groupUsage(enabled,"g1",clock),{count:1,hours:2});
+});

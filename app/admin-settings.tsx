@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, Plus } from "lucide-react";
 import type { Action, PublicState } from "@/lib/types";
-import { excludedRacks, inventoryRacks } from "@/lib/resource-policy";
+import { concreteExcludedRacks, inventoryRacks } from "@/lib/resource-policy";
 
 type SettingsProps = {
   state: PublicState; busy: boolean;
@@ -13,7 +13,7 @@ function RackSettings({ state, busy, onAction }: SettingsProps) {
   const [draft, setDraft] = useState<Record<string, boolean>>({});
   const racks = [...inventoryRacks(state.resources).values()].sort((a, b) =>
     a.key.localeCompare(b.key, "en", { numeric: true }));
-  const excluded = excludedRacks(state.settings);
+  const excluded = concreteExcludedRacks(state.settings, state.resources);
   const saved = (key: string) => !excluded.includes(key);
   const selected = (key: string) => draft[key] ?? saved(key);
   const visible = racks.filter(r => selected(r.key));

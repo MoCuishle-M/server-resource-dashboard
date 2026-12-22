@@ -6,13 +6,13 @@ const base = process.env.BASE_URL ?? "http://127.0.0.1:5173";
 const bundled = await build({
   stdin: {
     contents: `export { demoState, demoAdmin } from "./lib/demo";
-export { serializePublic } from "./lib/domain";
+export { mutate, serializePublic } from "./lib/domain";
 export { liveView } from "./lib/npu-live";`,
     resolveDir: process.cwd(),
   },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { demoState, demoAdmin, serializePublic, liveView } = await import(
+const { demoState, demoAdmin, mutate, serializePublic, liveView } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`
 );
 const visitor = { userId: "", displayName: "访客", email: "", role: "visitor", groupId: "", employeeId: "" };
@@ -241,7 +241,7 @@ try {
   const save = rackSettings.getByRole("button", { name: "保存机柜范围" });
   const demoFleet = demo.getByRole("region", { name: "服务器与卡状态" });
   await settings.click();
-  await rackSettings.getByRole("group", {name:"蓝区 A5"}).getByRole("checkbox", { name: /计算柜02/ }).uncheck();
+  await rackSettings.getByRole("group", {name:/^蓝区 A5 ·/}).getByRole("checkbox", { name: /计算柜02/ }).uncheck();
   await save.click();
   await expect(save).toBeDisabled();
   await overview.click();
@@ -251,7 +251,7 @@ try {
   await analysis.click();
   await expect(demo.locator(".npu-kpis strong").first()).toHaveText("38");
   await overview.click();
-  await expect(demoFleet.getByRole("button", { name: /蓝区 A5 · 计算柜02/ })).toHaveCount(0);
+  await expect(demoFleet.getByRole("button", { name: /蓝区 A5 · .*计算柜02/ })).toHaveCount(0);
   await schedule.click();
   await demo.getByLabel("排期组筛选", { exact: true }).selectOption("g1");
   await expect(current).toContainText("当前展示范围内暂无本组常态用机");
@@ -276,19 +276,19 @@ try {
   await expect(demo.getByLabel("柜 02 用途")).toBeVisible();
   await expect(demo.getByLabel("柜 09 用途")).toHaveCount(0);
   await demo.goto(base + "/demo?racks");
-  const blue = rackSettings.getByRole("group", { name:"蓝区 A5" });
-  const green = rackSettings.getByRole("group", { name:"绿区 A3" });
+  const blue = rackSettings.getByRole("group", { name:"蓝区 A5 · 乌兰" });
+  const green = rackSettings.getByRole("group", { name:"绿区 A3 · 苏州" });
   await expect(blue.getByRole("checkbox", {name:/计算柜03/})).not.toBeChecked();
   await expect(blue.getByRole("checkbox", {name:/计算柜04/})).not.toBeChecked();
   await expect(green.getByRole("checkbox", {name:/苏州超一/})).toBeChecked();
-  await expect(rackSettings.getByRole("group", {name:"绿区 A5"})).toContainText("C04-B03");
+  await expect(rackSettings.getByRole("group", {name:"绿区 A5 · 苏州"})).toContainText("C04-B03");
   await green.getByRole("button", {name:"取消本区全选"}).click();
   await save.click();
   await expect(save).toBeDisabled();
   await overview.click();
   await expect(demoFleet).toContainText("10 柜 · 80 台");
   await expect(demoFleet).not.toContainText("苏州超一");
-  await expect(demoFleet).toContainText("绿区 A5 · C04-B03");
+  await expect(demoFleet).toContainText("绿区 A5 · 苏州 · C04-B03");
   await demo.getByRole("button", {name:"每周需求与排期",exact:true}).click();
   await demo.getByRole("button",{name:"分配范围",exact:true}).click();
   await expect(demo.getByLabel("柜 13 用途")).toBeVisible();
@@ -297,19 +297,54 @@ try {
   const demoRole = demo.getByLabel("演示角色");
   await overview.click();
   await demoRole.selectOption("visitor");
-  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 计算柜04/})).toHaveCount(0);
+  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 乌兰 · 计算柜04/})).toHaveCount(0);
   await demoRole.selectOption("admin");
   await settings.click();
   await blue.getByRole("checkbox", {name:/计算柜04/}).check();
   await save.click();
   await overview.click();
   await demoRole.selectOption("visitor");
-  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 计算柜04/})).toBeVisible();
+  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 乌兰 · 计算柜04/})).toBeVisible();
   await schedule.click();
   await demo.getByLabel("搜索排期资源").fill("192.0.2.81");
   await expect(demo.getByRole("button", {name:"查看服务器 192.0.2.81 详情"})).toBeVisible();
   await demo.close();
   console.log("Live access, handoff, cache countdown, clock skew, chart gap markers and visitor cabinet visibility passed.");
+
+  // Exercise two independent switches on the ordinary settings page.
+  let rooms = demoState();
+  rooms.resources = rooms.resources.slice(0,2).map((r,i) => ({
+    ...r, hidden:false, deleted:false, zone:"blue", family:"A5", rack:i ? "A13" : "计算柜13",
+    location:i ? "另一机房" : "乌兰", status:"available",
+  }));
+  rooms.settings.excludedRacks = [];
+  rooms.requests = [];
+  rooms.bookings = [];
+  const roomContext = await browser.newContext();
+  const roomPublic = () => serializePublic(rooms, demoAdmin, rooms.now, true);
+  await roomContext.route("**/api/state", route => route.fulfill({json:roomPublic()}));
+  await roomContext.route("**/api/npu-live/fleet", route => route.fulfill({json:[]}));
+  await roomContext.route("**/api/action", route => {
+    rooms = mutate(rooms,demoAdmin,route.request().postDataJSON(),rooms.now);
+    return route.fulfill({json:roomPublic()});
+  });
+  const roomPage = await roomContext.newPage();
+  await roomPage.goto(base);
+  await roomPage.getByRole("button",{name:"网站设置",exact:true}).click();
+  const roomSettings = roomPage.getByRole("region",{name:"机柜范围"});
+  const wulan = roomSettings.getByRole("group",{name:"蓝区 A5 · 乌兰",exact:true}).getByRole("checkbox",{name:/计算柜13/});
+  const other = roomSettings.getByRole("group",{name:"蓝区 A5 · 另一机房",exact:true}).getByRole("checkbox",{name:/计算柜13/});
+  await expect(wulan).toBeChecked();
+  await expect(other).toBeChecked();
+  await wulan.uncheck();
+  await roomSettings.getByRole("button",{name:"保存机柜范围"}).click();
+  await expect(wulan).not.toBeChecked();
+  await expect(other).toBeChecked();
+  await roomPage.getByRole("button",{name:"资源总览",exact:true}).click();
+  await expect(roomPage.getByRole("region",{name:"服务器与卡状态"})).not.toContainText("乌兰 · 计算柜13");
+  await expect(roomPage.getByRole("region",{name:"服务器与卡状态"})).toContainText("另一机房 · 计算柜13");
+  await roomContext.close();
+  console.log("Identical cabinet numbers in different rooms have independent saved switches.");
 } finally {
   await browser.close();
 }

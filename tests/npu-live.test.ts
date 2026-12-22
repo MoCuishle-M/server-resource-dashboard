@@ -6,7 +6,7 @@ import { emptyState, mutate, serializePublic } from "../lib/domain";
 import { liveHistory, liveLocation, liveView, readFleetSnapshots, readLive } from "../lib/npu-live";
 import { loadCurrentUseState, loadState, saveState } from "../lib/repository";
 import { layoutGroupAvailability } from "../lib/schedule";
-import { inventoryRacks } from "../lib/resource-policy";
+import { inventoryRacks, rackInfo, rackEnabled } from "../lib/resource-policy";
 import type { Actor, Booking, Resource, State, UsageRequest } from "../lib/types";
 
 const base = Date.parse("2026-11-26T00:00:00+08:00");
@@ -64,7 +64,7 @@ test("dynamic rack visibility includes new inventory but preserves reservations 
   assert.equal(count(mutate(next,admin,{type:"site.racks", changes:[{key:"blue:A5:13",visible:true}]})),73);
   const retired = {...makeResource("r04"),rack:"计算柜04"};
   assert.equal(liveLocation(retired,s.settings,admin),null);
-  assert.equal(liveLocation(retired,{...s.settings,excludedRacks:[]},visitor)?.rackKey,"blue:A5:04");
+  assert.equal(liveLocation(retired,{...s.settings,excludedRacks:[]},visitor)?.rackKey,rackInfo(retired)?.key);
   for (const override of [{hidden:true},{deleted:true},{ip:""}])
     assert.equal(liveLocation({...resources[0], ...override},s.settings,admin),null);
 });
@@ -78,8 +78,8 @@ test("area scope isolates identical labels and keeps inactive racks manageable w
   const s = {...emptyState(),resources:[blue,green,hidden,retired],groups,
     bookings:[booking("g","r2",900,1400),booking("b","r1",900,1400)]};
   const inventory = inventoryRacks(s.resources);
-  assert.equal(inventory.get("blue:A5:03")?.hidden,1);
-  assert.equal(inventory.get("blue:A5:07")?.count,0);
+  assert.equal(inventory.get(rackInfo(hidden)!.key)?.hidden,1);
+  assert.equal(inventory.get(rackInfo(retired)!.key)?.count,0);
   const ids = (state:State) => liveView(state,actor,"g1",now,1,[],[]).machines.map(m=>m.id);
   assert.deepEqual(ids(s),["r2"]);
   const updated = mutate(s,admin,{type:"site.racks",changes:[
@@ -87,6 +87,32 @@ test("area scope isolates identical labels and keeps inactive racks manageable w
   assert.deepEqual(ids(updated),["r1"]);
   assert.deepEqual(serializePublic(updated,visitor,iso(1200),true).resources.map(r=>r.id),["r1","r2","r4"]);
   assert.deepEqual(updated.resources,s.resources);
+});
+
+test("same-number cabinets in separate rooms can be enabled independently", () => {
+  const admin: Actor = {...actor,role:"admin"};
+  const first = {...makeResource("r1"),family:"A5" as const,location:"乌兰",rack:"计算柜13"};
+  const second = {...makeResource("r2"),family:"A5" as const,location:"另一机房",rack:"A13"};
+  const alias = {...makeResource("r3"),family:"A5" as const,location:" 乌兰 ",rack:"13柜"};
+  const s: State = {...emptyState(),resources:[first,second,alias],groups,
+    bookings:[booking("one","r1",900,1400),booking("two","r2",900,1400),booking("three","r3",900,1400)]};
+  const key = rackInfo(first)!.key;
+  assert.equal(inventoryRacks(s.resources).size,2);
+  assert.equal(key,rackInfo(alias)!.key);
+  assert.notEqual(key,rackInfo(second)!.key);
+  assert.equal(rackInfo(first)!.area,"蓝区 A5 · 乌兰");
+  assert.throws(() => mutate(s,admin,{type:"site.racks",changes:[{key:"blue:A5:13",visible:false}]}),{status:400});
+  const off = mutate(s,admin,{type:"site.racks",changes:[{key,visible:false}]});
+  const ids = (state:State) => liveView(state,visitor,"g1",now,1,[],[]).machines.map(m=>m.id);
+  assert.deepEqual(ids(off),["r2"]);
+  const publicState = serializePublic(off,visitor,iso(1200),true);
+  assert.deepEqual(publicState.resources.filter(r=>rackEnabled(r,publicState.settings)).map(r=>r.id),["r2"]);
+  assert.deepEqual(off.bookings,s.bookings);
+  // Existing broad exclusions remain effective, but a new choice can enable just one room.
+  const old = {...s,settings:{...s.settings,excludedRacks:["blue:A5:13"]}};
+  assert.deepEqual(ids(old),[]);
+  const on = mutate(old,admin,{type:"site.racks",changes:[{key,visible:true}]});
+  assert.deepEqual(ids(on).sort(),["r1","r3"]);
 });
 
 test("ordinary availability stops at a same-group multi-node handoff and excludes currently dedicated machines", () =>{

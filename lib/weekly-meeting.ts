@@ -17,7 +17,7 @@ import { shiftDate } from "./schedule";
 import { PLATFORM_GROUP_ID } from "./lingshu";
 import { weeklyExcelRange } from "./weekly-excel-plan";
 import { intakePoolOf, intakeSlots } from "./weekly-intake";
-import { normalizeRackId, resourceRackId, excludedRacks, excludedResourceIds, rackEnabled } from "./resource-policy";
+import { normalizeRackId, resourceRackId, excludedResourceIds, rackEnabled } from "./resource-policy";
 
 export const rackOf = (r: Resource) => resourceRackId(r) || "未分柜";
 export const physicalRackKey = (r: Resource) => JSON.stringify([r.location.trim(), rackOf(r)]);
@@ -143,7 +143,11 @@ export const reservedRackIds = (p: WeeklyPlan) =>
   [...new Set((p.v2?.meeting?.reservedRacks ?? []).map(rack => normalizeRackId(rack)))];
 export const isReserved = (p: WeeklyPlan, r: Resource) => reservedRackIds(p).includes(rackOf(r));
 export const enabledReservedRacks = (s: State, p: WeeklyPlan) =>
-  reservedRackIds(p).filter(rack => !excludedRacks(s.settings).includes("blue:A5:" + rack));
+  reservedRackIds(p).filter(rack => {
+    const members = s.resources.filter(r => p.resourceIds?.includes(r.id) &&
+      r.zone === "blue" && r.family === "A5" && rackOf(r) === rack);
+    return !members.length || members.some(r => rackEnabled(r, s.settings));
+  });
 
 export function blueRoutinePlanIds(s: State) {
   // A cancelled blue allocation is still a baseline. Do not revive an earlier owner.

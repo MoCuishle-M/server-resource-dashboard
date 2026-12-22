@@ -1,7 +1,7 @@
 import { DomainError } from "./domain";
 import { dedicatedBooking, layoutGroupAvailability, shiftDate } from "./schedule";
 import { minuteMs, type NpuCard, type NpuDay, type NpuLatest } from "./npu-usage";
-import { canViewNpuFleet, canViewNpuUsage, excludedRacks, isResourceHidden, rackInfo, blueRackNumber } from "./resource-policy";
+import { canViewNpuFleet, canViewNpuUsage, rackEnabled, isResourceHidden, rackInfo, blueRackNumber } from "./resource-policy";
 import type { Actor, Booking, Resource, State } from "./types";
 
 const date = (at: number) => new Date(at + 8 * 60 * minuteMs).toISOString().slice(0, 10);
@@ -15,7 +15,7 @@ export function liveLocation(resource: Resource, settings: State["settings"], ac
   // Only admins checking a group's current assignments can see hidden resources.
   if (resource.deleted || !resource.ip.trim() || (view === "fleet" && resource.hidden)) return null;
   const info = rackInfo(resource);
-  if (!info || excludedRacks(settings).includes(info.key) || isResourceHidden(resource, actor)) return null;
+  if (!info || !rackEnabled(resource, settings) || isResourceHidden(resource, actor)) return null;
   const slot = Number(resource.name.match(/(?:CPU|节点)\s*[-_]?\s*(\d+)\s*$/i)?.[1]) || null;
   return {rack: blueRackNumber(resource), rackKey: info.key, rackTitle: info.title, slot};
 }

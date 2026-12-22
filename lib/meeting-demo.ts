@@ -18,7 +18,7 @@ export function meetingDemo(clock?: string, contact = false, allAreas = false): 
       name: "演示柜" + rack + "-CPU" + (j + 1),
       id: (allAreas ? "demo-fleet-" : "server-") + rack + "-" + j,
       rack: "计算柜" + rack,
-      location: "演示区",
+      location: allAreas ? "乌兰" : "演示区",
       accessMode: "bare" as const,
       ip: "192.0.2." + (i * 8 + j + 1),
     })),
@@ -29,7 +29,7 @@ export function meetingDemo(clock?: string, contact = false, allAreas = false): 
     for (let i = 0; i < 40; i++) {
       const a3 = i < 32;
       s.resources.push({
-        ...base, id: "green-demo-" + i, zone: "green", location: "演示区",
+        ...base, id: "green-demo-" + i, zone: "green", location: "苏州",
         name: a3 ? "苏州绿区超一A3-" + (101 + i) : "绿区A5-C04-B03-CPU" + (i - 31),
         family: a3 ? "A3" : "A5", type: a3 ? "Ascend 910B · 8卡" : "Ascend 950 · 8卡",
         rack: a3 ? "苏州超一" : "C04-B03", accessMode: i < 16 || !a3 ? "bare" : "lingshu",

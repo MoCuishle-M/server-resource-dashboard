@@ -40,13 +40,17 @@ export function rackInfo(r: Resource) {
   const family = r.family || (zone === "blue" ? "A5" : r.name.match(/A[35]/i)?.[0].toUpperCase() || "");
   const id = resourceRackId(r) || "未登记机柜";
   const label = rackDisplayName(id);
-  const area = [zone === "blue" ? "蓝区" : "绿区", family].filter(Boolean).join(" ");
-  return { key: [zone, family, id].join(":"), area, label, title: area + " · " + label };
+  const location = r.location?.trim() ?? "";
+  const area = [zone === "blue" ? "蓝区" : "绿区", family].filter(Boolean).join(" ")
+    + " · " + (location || "未登记机房");
+  const key = JSON.stringify([zone, family, location, id]);
+  return { key, legacyKey: [zone, family, id].join(":"), area, label, title: area + " · " + label };
 }
 
 export function rackEnabled(resource: Resource, settings?: SiteSettings) {
   const rack = rackInfo(resource);
-  return !rack || !excludedRacks(settings).includes(rack.key);
+  const excluded = excludedRacks(settings);
+  return !rack || (!excluded.includes(rack.key) && !excluded.includes(rack.legacyKey));
 }
 
 export function excludedResourceIds(s: Pick<State, "resources" | "settings">) {
@@ -74,6 +78,17 @@ export function inventoryRacks(resources: Resource[]) {
     racks.set(info.key, rack);
   }
   return racks;
+}
+
+/** Expand an older whole-area exclusion to the physical cabinets currently recorded. */
+export function concreteExcludedRacks(settings: SiteSettings, resources: Resource[]) {
+  const excluded = new Set(excludedRacks(settings));
+  const racks = [...inventoryRacks(resources).values()];
+  for (const rack of racks) {
+    if (excluded.has(rack.legacyKey)) excluded.add(rack.key);
+  }
+  for (const rack of racks) excluded.delete(rack.legacyKey);
+  return [...excluded];
 }
 
 export const resourceStatusLabels: Record<Resource["status"], string> = {
