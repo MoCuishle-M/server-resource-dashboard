@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, Search, Server, ListFilter } from "lucide-react";
 import { chinaDate, resourceSharingMode } from "@/lib/domain";
-import { resourceStatusLabels } from "@/lib/resource-policy";
+import { rackDisplayName, resourceRackId, resourceStatusLabels } from "@/lib/resource-policy";
 import { resourceSearch } from "@/lib/resource-search";
 import ResourceTypeFilter from "./resource-type-filter";
 import ListPagination, { useListPagination } from "./list-pagination";
@@ -23,7 +23,7 @@ const groupOrder = new Intl.Collator("zh-CN", { numeric: true });
 const groupStorageKey = "visitor-schedule-group-v1";
 
 function rackKey(r: Resource) {
-  const rack = r.rack?.trim();
+  const rack = resourceRackId(r);
   // A cabinet number can be reused in another room, and an empty value does not identify a cabinet.
   return rack ? JSON.stringify([r.family, r.zone, r.location.trim(), rack]) : JSON.stringify([r.id]);
 }
@@ -41,9 +41,8 @@ function groupByRack<T>(items: T[], getResource: (item: T) => Resource) {
 
 function resourceGroupLabel(r: Resource) {
   const zone = r.zone === "green" ? "绿区" : r.zone === "blue" ? "蓝区" : "未登记区域";
-  const rack = r.rack?.trim();
-  const cabinet = rack?.match(/^(?:计算柜|机柜|柜)?\s*(\d+)\s*柜?$/)?.[1];
-  return `${r.family || "未登记类型"} ${r.family === "A5" && rack ? `${zone}${cabinet ? cabinet + "柜" : " " + rack}` : zone}`;
+  const rack = resourceRackId(r);
+  return `${r.family || "未登记类型"} ${rack ? zone + " " + rackDisplayName(rack) : zone}`;
 }
 
 type ScheduleMoveContext = {

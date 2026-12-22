@@ -59,7 +59,7 @@ import {
   timeRange,
   serializePublic,
 } from "@/lib/domain";
-import { canViewNpuUsage, excludedResourceIds, legacyPlanningResources, resourceStatusLabels } from "@/lib/resource-policy";
+import { canViewNpuUsage, excludedResourceIds, legacyPlanningResources, rackDisplayName, resourceRackId, resourceStatusLabels } from "@/lib/resource-policy";
 import { demoState, demoAdmin, demoContact } from "@/lib/demo";
 import ScheduleTimeline from "./schedule-timeline";
 import NpuLiveOverview, { NpuFleetOverview } from "./npu-live-overview";
@@ -789,7 +789,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 <td>
                   <span className="type-text">{r.type}</span>
                   <small>{r.location || "未填写位置"}</small>
-                  {(r.zone || r.family || r.rack) && <small>{r.zone === "green" ? "绿区" : r.zone === "blue" ? "蓝区" : "未登记区域"} · {r.family || "未登记型号"} · {r.rack || "未登记机柜"}</small>}
+                  {(r.zone || r.family || r.rack) && <small>{r.zone === "green" ? "绿区" : r.zone === "blue" ? "蓝区" : "未登记区域"} · {r.family || "未登记型号"} · {rackDisplayName(resourceRackId(r)) || "未登记机柜"}</small>}
                 </td>
                 <td>
                   <Badge tone={r.accessMode === "lingshu" ? "blue" : "neutral"}>
@@ -2086,7 +2086,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
               </Field>
               <Field label="排期区域"><select name="zone" defaultValue={editResource?.zone ?? ""}><option value="">未登记</option><option value="green">绿区</option><option value="blue">蓝区</option></select></Field>
               <Field label="排期型号"><select name="family" defaultValue={editResource?.family ?? ""}><option value="">未登记</option><option value="A3">A3</option><option value="A5">A5</option></select></Field>
-              <Field label="机柜"><input name="rack" maxLength={80} defaultValue={editResource?.rack} placeholder="例如 A01；同柜判断结合机房位置" /></Field>
+              <Field label="机柜"><input name="rack" maxLength={80} defaultValue={editResource?.rack} placeholder="例如 计算柜12、苏州超一" /></Field>
               <Field label="资源状态">
                 <select
                   name="status"

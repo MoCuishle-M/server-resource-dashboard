@@ -77,12 +77,12 @@ try {
   await btn("保存需求").click();
   await expect(dayRows.first()).not.toContainText("手选");
   await expect(dayRows.first()).toContainText("02柜01机");
-  await btn("常占机器：12柜，共8台").click();
+  await btn("常占机器：计算柜12，共8台").click();
   await page.getByLabel("柜 12 用途").selectOption("normal");
   await page.getByLabel("柜 09 用途").selectOption("reserved");
-  await expect(modal).toContainText("常占机器：09柜，共8台");
+  await expect(modal).toContainText("常占机器：计算柜09，共8台");
   await btn("保存范围").click();
-  await expect(btn("常占机器：09柜，共8台")).toBeVisible();
+  await expect(btn("常占机器：计算柜09，共8台")).toBeVisible();
   await btn("新建周计划").click();
   await expect(modal).toContainText(/12:00 至 .*12:00/);
   // On Mondays the first unplanned week precedes the demo week. Never inherit a future configuration.
@@ -255,7 +255,7 @@ try {
   await btn("确认发布").click();
   await expect(dayRows.first()).toContainText("11柜08机");
   await expect(page.locator(".wm-main")).toContainText("已发布");
-  await expect(page.locator(".wm-main")).toContainText("常占机器：12柜，共8台");
+  await expect(page.locator(".wm-main")).toContainText("常占机器：计算柜12，共8台");
   await expect(progress).toHaveText("已发布");
   await expect(current).toHaveText("完成");
   await expectSingleEntry();

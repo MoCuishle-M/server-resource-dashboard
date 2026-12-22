@@ -4,8 +4,8 @@ import { Check, LockKeyhole, Plus, X } from "lucide-react";
 import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
-import { rackEnabled } from "@/lib/resource-policy";
-import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf } from "@/lib/weekly-meeting";
+import { rackDisplayName, rackEnabled } from "@/lib/resource-policy";
+import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, reservedRackIds } from "@/lib/weekly-meeting";
 import { intakePoolOf } from "@/lib/weekly-intake";
 import { inferredWeeklyCards, rackKey, weeklyPools } from "@/lib/weekly-excel-plan";
 import type { Action, GreenMachine, MeetingPool, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
@@ -14,7 +14,7 @@ export type Run = (a: Action, msg?: string) => Promise<boolean>;
 export const taskTags = ["开箱", "过点"] as const;
 export const groupName = (s: PublicState, id: string) => s.groups.find((g) => g.id === id)?.name ?? id;
 export const reservedSummary = (racks: string[], count: number) =>
-  racks.length ? "常占机器：" + racks.map((rack) => rack + "柜").join("、") + "，共" + count + "台" : "未设常占柜";
+  racks.length ? "常占机器：" + racks.map(rackDisplayName).join("、") + "，共" + count + "台" : "未设常占柜";
 const dateOf = (t: WeeklySlot) => chinaStamp(t.startAt).slice(0, 10);
 const dayLabel = (date: string) => "周" + "日一二三四五六"[new Date(date).getUTCDay()];
 const overnight = (t: WeeklySlot) => chinaStamp(t.startAt).endsWith(" 00:00");
@@ -110,7 +110,7 @@ export function Setup({
     blue.flexibleRacks.includes(rackKey(r)))).map(r => r.id) : priorBlue?.resourceIds;
   const inheritedReserved = blue?.regularRack
     ? [...new Set(pool.filter(r => rackKey(r) === blue.regularRack).map(rackOf))]
-    : priorBlue?.v2?.meeting?.reservedRacks ?? ["12"];
+    : priorBlue?.v2?.meeting ? reservedRackIds(priorBlue) : ["12"];
   const [green, setGreen] = useState<GreenMachine[]>(() => legacy ? greenOptions.flatMap(({ r, poolId }) => {
     const config = legacy[poolId];
     return config && (config.multiResourceIds?.includes(r.id) || config.flexibleRacks.includes(rackKey(r)))
@@ -233,7 +233,7 @@ export function Setup({
                         setChecked([...checked.filter((x) => !ids.includes(x)), ...(e.target.checked ? ids : [])])
                       }
                     />{" "}
-                    柜 {id}
+                    {rackDisplayName(id)}
                   </label>
                   <select
                     aria-label={"柜 " + id + " 用途"}

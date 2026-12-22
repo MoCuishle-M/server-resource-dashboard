@@ -3,7 +3,7 @@ import { overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
 import { blueA5, meetsRackRequirement, overlaps, routineRanges, subtractRanges, workspaceRange } from "./weekly-workspace";
 import { intakePoolOf } from "./weekly-intake";
 import { weeklyMultiOverrides } from "./priority";
-import { isReserved, rackOf } from "./weekly-meeting";
+import { rackOf } from "./weekly-meeting";
 
 export type ScheduleMove = { bookingId: string; resourceId: string };
 type AffectedInterval = Pick<Booking, "resourceId" | "groupId" | "purpose" | "startAt" | "endAt">;
@@ -83,7 +83,7 @@ function prepareScheduleMoves(s: Schedule, moves: ScheduleMove[], now: string, a
         const from = machines?.find(m => m.resourceId === source.id), to = machines?.find(m => m.resourceId === target.id);
         if (!from || !to || intakePoolOf(target) !== demand.poolId || to.cards < from.cards)
           return rejected("请换到本周同资源池、可用卡数不少于原机的机器。");
-      } else if (!blueA5(target) || !plan.resourceIds?.includes(target.id) || isReserved(plan, target))
+      } else if (!blueA5(target) || !plan.resourceIds?.includes(target.id))
         return rejected(`${target.ip} 不在此周计划的资源池内。`);
       // Rebuilding uses one published group for every machine and slot of this demand.
       if (booking.groupId !== demand.groupId || request.groupId !== demand.groupId)

@@ -2,7 +2,7 @@ import type { Actor, State, UsageRequest, WeeklyPlan, WeeklyServerRow, Workspace
 import type { TimelineRange } from "./schedule";
 import { overlaps, routineRanges, subtractRanges, workspaceRange } from "./weekly-workspace";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
-import { isReserved, meetingMulti, meetingPools, meetingRoutine, routineIntervals } from "./weekly-meeting";
+import { meetingMulti, meetingPools, meetingRoutine, routineIntervals } from "./weekly-meeting";
 
 type Fail = (msg: string, status?: number) => never;
 
@@ -246,14 +246,4 @@ export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string)
   snap.demands.push(segment);
   snap.allocations.push({ ...allocation, demandId: segment.id, resourceIds: ids });
   multi.allocations = structuredClone(snap.allocations);
-}
-
-export function protectedRange(s: State, id: string, range: TimelineRange) {
-  const r = s.resources.find((x) => x.id === id);
-  return (
-    !!r &&
-    s.weeklyPlans.some(
-      (p) => p.v2?.meeting && p.resourceIds?.includes(id) && isReserved(p, r) && overlaps(range, workspaceRange(p)),
-    )
-  );
 }

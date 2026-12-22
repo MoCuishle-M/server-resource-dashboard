@@ -13,7 +13,7 @@ import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
 import { excludedRacks, inventoryRacks, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
-import { protectedRange, reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
+import { reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
 import { applyWeeklyExcelAction } from "./weekly-excel-actions";
@@ -1263,18 +1263,6 @@ export function mutate(
     }
     default:
       fail("未知操作");
-  }
-  // Also cover extensions, approval, priority changes and timeline moves.
-  if (s.weeklyPlans.some(p => p.v2?.meeting?.reservedRacks.length)) {
-    const old = new Map(original.bookings.map(b => [b.id,b]));
-    const dedicated = dedicatedBooking(s.requests);
-    for (const b of s.bookings) {
-      if (b.status !== "scheduled" || b.endAt <= now || !dedicated(b)) continue;
-      const previous = old.get(b.id);
-      if (previous?.status === "scheduled" && previous.resourceId === b.resourceId && previous.startAt <= b.startAt
-        && previous.endAt >= b.endAt && previous.priority === b.priority) continue;
-      if (protectedRange(s,b.resourceId,b)) fail("常占柜不能安排多机或抢占任务",409);
-    }
   }
   s.revision++;
   return s;

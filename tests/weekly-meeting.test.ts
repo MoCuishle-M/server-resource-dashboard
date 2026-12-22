@@ -20,6 +20,7 @@ import {
   meetingSlots,
   meetingStage,
   machineLabel,
+  reservedRackIds,
   priorRoutine,
   duration,
   shiftSlots,
@@ -1221,6 +1222,16 @@ test("routine protection shares eight servers among ten groups separately; a con
     groups: ws(s).participantGroupIds,
   });
   assert.ok([...preview(alt).assignments.values()].flat().every((id) => !id.startsWith("server-09")));
+  // Plans saved before cabinet normalization used the raw inventory label.
+  ws(s).meeting!.reservedRacks = ["A12"];
+  for (const [i, host] of s.resources.filter(r => r.id.startsWith("server-12-")).entries())
+    host.rack = ["A12", "计算柜12", "12柜", "机柜12"][i % 4];
+  assert.deepEqual(reservedRackIds(current(s)), ["12"]);
+  assert.equal(meetingRoutine(s, current(s), now).protectedPool.length, 8);
+  assert.ok([...preview(s).assignments.values()].flat().every(id => !id.startsWith("server-12")));
+  const config = act(s, "config", { resourceIds: current(s).resourceIds,
+    groups: ws(s).participantGroupIds, reservedRacks: ["A12", "计算柜12"] });
+  assert.deepEqual(ws(config).meeting!.reservedRacks, ["计算柜12"]);
   const out = day(s);
   const target = out.requests.find((r) => r.resourceIds[0].startsWith("server-12"))!;
   const created = mutate(
@@ -1237,17 +1248,32 @@ test("routine protection shares eight servers among ten groups separately; a con
     },
     now,
   );
-  assert.throws(
-    () =>
-      mutate(
-        created,
-        demoAdmin,
-        { type: "request.review", id: created.requests.at(-1)!.id, approve: true, preempt: true, note: "抢占" },
-        now,
-      ),
-    /常占柜/,
-  );
+  const requestId = created.requests.at(-1)!.id;
+  const approved = mutate(created, demoAdmin,
+    { type: "request.review", id: requestId, approve: true, preempt: true, note: "管理员临时调配" }, now);
+  assert.equal(approved.requests.find(r => r.id === requestId)?.status, "approved");
+  const restored = mutate(approved, demoAdmin, { type: "request.cancel", id: requestId }, now);
+  const slot = ws(s).slots[0];
+  const owners = (state: State) => [...new Set(activeBookings(state, slot.startAt)
+    .filter(b => b.resourceId === target.resourceIds[0]).map(b => b.groupId))].sort();
+  assert.deepEqual(owners(restored), owners(out));
 });
+test("a deliberate administrator move can temporarily use the reserved cabinet", () => {
+  const s = meetingDemo(now);
+  ws(s).meeting!.reservedRacks = ["A12"];
+  const demand = multi(s).demands[0];
+  const live = publish(day(s), [demand.id]);
+  const request = live.requests.find(r => r.weeklySection === "multi" && r.weeklyDemandId === demand.id)!;
+  const booking = live.bookings.find(b => b.requestId === request.id)!;
+  const target = "server-12-0";
+  assert.ok(request.resourceIds.every(id => !id.startsWith("server-12")));
+  const changed = mutate(live, demoAdmin, {
+    type: "schedule.move", draftRevision: live.revision, moves: [{ bookingId: booking.id, resourceId: target }],
+  }, now);
+  assert.equal(changed.bookings.find(b => b.id === booking.id)?.resourceId, target);
+  assert.equal(changed.bookings.find(b => b.id === booking.id)?.startAt, booking.startAt);
+});
+
 test("either publication order leaves no overlaps and no gap outside the task", () => {
   const s = meetingDemo(now),
     id = multi(s).demands[0].id;

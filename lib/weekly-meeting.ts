@@ -17,13 +17,9 @@ import { shiftDate } from "./schedule";
 import { PLATFORM_GROUP_ID } from "./lingshu";
 import { weeklyExcelRange } from "./weekly-excel-plan";
 import { intakePoolOf, intakeSlots } from "./weekly-intake";
-import { blueRackNumber, excludedRacks, excludedResourceIds, rackEnabled } from "./resource-policy";
+import { normalizeRackId, resourceRackId, excludedRacks, excludedResourceIds, rackEnabled } from "./resource-policy";
 
-export function rackOf(r: Resource) {
-  const blue = blueRackNumber(r);
-  if (blue !== null) return String(blue).padStart(2, "0");
-  return (r.rack?.trim() || "未分柜").replace(/^(?:计算柜|机柜|柜)?\s*0*(\d+)柜?$/, (_, n: string) => n.padStart(2, "0"));
-}
+export const rackOf = (r: Resource) => resourceRackId(r) || "未分柜";
 export const physicalRackKey = (r: Resource) => JSON.stringify([r.location.trim(), rackOf(r)]);
 export function machineLabel(r: Resource) {
   const rack = rackOf(r);
@@ -143,9 +139,11 @@ export function meetingPool(s: State, p: WeeklyPlan) {
         rackOf(a).localeCompare(rackOf(b), "en", { numeric: true }) || a.ip.localeCompare(b.ip, "en", { numeric: true }),
     );
 }
-export const isReserved = (p: WeeklyPlan, r: Resource) => !!p.v2?.meeting?.reservedRacks.includes(rackOf(r));
+export const reservedRackIds = (p: WeeklyPlan) =>
+  [...new Set((p.v2?.meeting?.reservedRacks ?? []).map(rack => normalizeRackId(rack)))];
+export const isReserved = (p: WeeklyPlan, r: Resource) => reservedRackIds(p).includes(rackOf(r));
 export const enabledReservedRacks = (s: State, p: WeeklyPlan) =>
-  (p.v2?.meeting?.reservedRacks ?? []).filter(rack => !excludedRacks(s.settings).includes("blue:A5:" + rack));
+  reservedRackIds(p).filter(rack => !excludedRacks(s.settings).includes("blue:A5:" + rack));
 
 export function blueRoutinePlanIds(s: State) {
   // A cancelled blue allocation is still a baseline. Do not revive an earlier owner.

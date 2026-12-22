@@ -140,7 +140,7 @@ try {
   await expect(usageNav).toBeVisible();
   const usageRate = livePage.getByText(/当前资源使用率/);
   await expect(usageRate).toBeVisible();
-  const cabinet = livePage.getByRole("button", { name: /柜 09.*整机空闲 0.*待确认 1/ });
+  const cabinet = livePage.getByRole("button", { name: /计算柜09.*整机空闲 0.*待确认 1/ });
   await cabinet.click();
   await expect(livePage.getByText("空闲 4 / 8 · 样本不全")).toBeVisible();
   await livePage.getByRole("button", { name: "使用排期", exact: true }).click();
@@ -241,7 +241,7 @@ try {
   const save = rackSettings.getByRole("button", { name: "保存机柜范围" });
   const demoFleet = demo.getByRole("region", { name: "服务器与卡状态" });
   await settings.click();
-  await rackSettings.getByRole("group", {name:"蓝区 A5"}).getByRole("checkbox", { name: /02柜/ }).uncheck();
+  await rackSettings.getByRole("group", {name:"蓝区 A5"}).getByRole("checkbox", { name: /计算柜02/ }).uncheck();
   await save.click();
   await expect(save).toBeDisabled();
   await overview.click();
@@ -251,7 +251,7 @@ try {
   await analysis.click();
   await expect(demo.locator(".npu-kpis strong").first()).toHaveText("38");
   await overview.click();
-  await expect(demoFleet.getByRole("button", { name: /蓝区 A5 · 柜 02/ })).toHaveCount(0);
+  await expect(demoFleet.getByRole("button", { name: /蓝区 A5 · 计算柜02/ })).toHaveCount(0);
   await schedule.click();
   await demo.getByLabel("排期组筛选", { exact: true }).selectOption("g1");
   await expect(current).toContainText("当前展示范围内暂无本组常态用机");
@@ -268,7 +268,7 @@ try {
   await demo.goto(base + "/demo?meeting");
   await expect(demo.locator(".wm-routine")).toBeVisible();
   await settings.click();
-  await rackSettings.getByRole("checkbox", { name: /09柜/ }).uncheck();
+  await rackSettings.getByRole("checkbox", { name: /计算柜09/ }).uncheck();
   await save.click();
   await demo.getByRole("button", { name: "每周需求与排期", exact:true }).click();
   await expect(demo.locator(".wm-board-head")).toContainText("/ 16 台");
@@ -278,8 +278,8 @@ try {
   await demo.goto(base + "/demo?racks");
   const blue = rackSettings.getByRole("group", { name:"蓝区 A5" });
   const green = rackSettings.getByRole("group", { name:"绿区 A3" });
-  await expect(blue.getByRole("checkbox", {name:/03柜/})).not.toBeChecked();
-  await expect(blue.getByRole("checkbox", {name:/04柜/})).not.toBeChecked();
+  await expect(blue.getByRole("checkbox", {name:/计算柜03/})).not.toBeChecked();
+  await expect(blue.getByRole("checkbox", {name:/计算柜04/})).not.toBeChecked();
   await expect(green.getByRole("checkbox", {name:/苏州超一/})).toBeChecked();
   await expect(rackSettings.getByRole("group", {name:"绿区 A5"})).toContainText("C04-B03");
   await green.getByRole("button", {name:"取消本区全选"}).click();
@@ -297,14 +297,14 @@ try {
   const demoRole = demo.getByLabel("演示角色");
   await overview.click();
   await demoRole.selectOption("visitor");
-  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 柜 04/})).toHaveCount(0);
+  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 计算柜04/})).toHaveCount(0);
   await demoRole.selectOption("admin");
   await settings.click();
-  await blue.getByRole("checkbox", {name:/04柜/}).check();
+  await blue.getByRole("checkbox", {name:/计算柜04/}).check();
   await save.click();
   await overview.click();
   await demoRole.selectOption("visitor");
-  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 柜 04/})).toBeVisible();
+  await expect(demoFleet.getByRole("button", {name:/蓝区 A5 · 计算柜04/})).toBeVisible();
   await schedule.click();
   await demo.getByLabel("搜索排期资源").fill("192.0.2.81");
   await expect(demo.getByRole("button", {name:"查看服务器 192.0.2.81 详情"})).toBeVisible();

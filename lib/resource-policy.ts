@@ -3,13 +3,33 @@ import type { Actor, Resource, SiteSettings, State } from "./types";
 // Keep the retired 04 rack off on existing sites. New racks opt in automatically.
 export const excludedRacks = (settings?: SiteSettings) => settings?.excludedRacks ?? ["blue:A5:04"];
 
+// Numbered blue cabinets have been imported as A12, B12, 12柜 and 计算柜12.
+// Keep the short ID stable for saved scope keys and display the canonical Chinese name.
+export function normalizeRackId(value: string | undefined, zone: Resource["zone"] = "blue") {
+  const raw = value?.trim() ?? "";
+  const pattern = zone === "blue"
+    ? /^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜|A|B)?\s*0*([1-9]\d*)\s*柜?$/i
+    : /^(?:计算柜|机柜|柜)?\s*0*([1-9]\d*)\s*柜?$/;
+  const match = raw.match(pattern);
+  return match && Number.isSafeInteger(Number(match[1])) ? String(Number(match[1])).padStart(2, "0") : raw;
+}
+
+export function rackDisplayName(id: string) {
+  return /^\d+$/.test(id) ? "计算柜" + id : id;
+}
+
 export function blueRackNumber(resource: Pick<Resource, "zone" | "name" | "rack">) {
   if (resource.zone !== "blue" && (resource.zone || !resource.name.trim().startsWith("蓝区"))) return null;
   // Older records only have the cabinet in the server name. An explicit rack always wins.
-  const rack = resource.rack?.trim()
-    ? resource.rack.trim().match(/^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜|A|B)?\s*0*([1-9]\d*)\s*柜?$/i)
-    : resource.name.trim().match(/^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜)\s*0*([1-9]\d*)(?!\d)/);
-  return rack && Number.isSafeInteger(Number(rack[1])) ? Number(rack[1]) : null;
+  const id = resource.rack?.trim()
+    ? normalizeRackId(resource.rack, "blue")
+    : resource.name.trim().match(/^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜)\s*0*([1-9]\d*)(?!\d)/)?.[1];
+  return id && /^\d+$/.test(id) && Number.isSafeInteger(Number(id)) && Number(id) > 0 ? Number(id) : null;
+}
+
+export function resourceRackId(r: Resource) {
+  const blue = blueRackNumber(r);
+  return blue === null ? normalizeRackId(r.rack, r.zone || "") : String(blue).padStart(2, "0");
 }
 
 // Keep named racks such as 苏州超一 and C04-B03 distinct from numbered cabinets.
@@ -18,12 +38,10 @@ export function rackInfo(r: Resource) {
   const zone = r.zone || (number !== null ? "blue" : undefined);
   if (!zone) return null;
   const family = r.family || (zone === "blue" ? "A5" : r.name.match(/A[35]/i)?.[0].toUpperCase() || "");
-  const raw = r.rack?.trim() || "";
-  const digits = number !== null ? String(number) : raw.match(/^(?:计算柜|机柜|柜)?\s*(\d+)\s*柜?$/)?.[1];
-  const label = digits ? String(Number(digits)).padStart(2, "0") : raw || "未登记机柜";
+  const id = resourceRackId(r) || "未登记机柜";
+  const label = rackDisplayName(id);
   const area = [zone === "blue" ? "蓝区" : "绿区", family].filter(Boolean).join(" ");
-  return { key: [zone, family, label].join(":"), area, label: digits ? label + "柜" : label,
-    title: area + " · " + (digits ? "柜 " + label : label) };
+  return { key: [zone, family, id].join(":"), area, label, title: area + " · " + label };
 }
 
 export function rackEnabled(resource: Resource, settings?: SiteSettings) {
