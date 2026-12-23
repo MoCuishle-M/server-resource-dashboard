@@ -12,6 +12,14 @@ export type RoutineAssignment = TimelineRange & {
   groupIds: string[];
 };
 
+export function routinePlanRange(plan: WeeklyPlan, resourceId: string, range: TimelineRange, now: string): TimelineRange | undefined {
+  const bounds = plan.v2?.sections.day.published && plan.resourceIds?.includes(resourceId)
+    ? workspaceRange(plan)
+    : plan.routineEdits?.filter(edit => edit.resourceId === resourceId && edit.endAt > now && overlaps(edit, range))
+      .sort((a, b) => b.startAt.localeCompare(a.startAt))[0];
+  return bounds && bounds.endAt > now && overlaps(bounds, range) ? bounds : undefined;
+}
+
 /** The selected published week supplies the end boundary; the server clock supplies the handover. */
 export function routineAssignment(s: RoutineState, resourceId: string, range: TimelineRange, now: string): RoutineAssignment | undefined {
   const resource = s.resources.find(r => r.id === resourceId);
@@ -20,16 +28,18 @@ export function routineAssignment(s: RoutineState, resourceId: string, range: Ti
   const bookings = classifyBookings(s.bookings, s.requests)
     .filter(b => b.resourceId === resourceId && b.status === "scheduled" && isRoutineBooking(b));
   const requests = new Map(s.requests.map(q => [q.id, q]));
-  const plans = s.weeklyPlans.filter(p => p.v2?.sections.day.published && p.resourceIds?.includes(resourceId) &&
-    workspaceRange(p).endAt > now && overlaps(workspaceRange(p), range));
+  const plans = s.weeklyPlans.flatMap(plan => {
+    const bounds = routinePlanRange(plan, resourceId, range, now);
+    return bounds ? [{ plan, bounds }] : [];
+  });
   // If the selected day contains a handover, prefer its current week, otherwise its newest week.
-  const plan = plans.find(p => workspaceRange(p).startAt <= now && now < workspaceRange(p).endAt && range.startAt <= now)
-    ?? plans.sort((a, b) => b.v2!.startAt.localeCompare(a.v2!.startAt))[0];
+  const selected = plans.find(({ bounds }) => bounds.startAt <= now && now < bounds.endAt && range.startAt <= now)
+    ?? plans.sort((a, b) => b.bounds.startAt.localeCompare(a.bounds.startAt))[0];
 
   let bounds: TimelineRange;
-  let selectedPlan: WeeklyPlan | undefined = plan;
-  if (plan) {
-    bounds = workspaceRange(plan);
+  let selectedPlan: WeeklyPlan | undefined = selected?.plan;
+  if (selected) {
+    bounds = selected.bounds;
   } else {
     // Imported routine assignments may have no weekly plan. Continue within their existing period.
     const candidates = bookings.filter(b => b.endAt > now && overlaps(b, range));

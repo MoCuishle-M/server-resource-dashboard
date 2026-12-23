@@ -18,10 +18,10 @@ import { shiftDate } from "./schedule";
 import { PLATFORM_GROUP_ID } from "./lingshu";
 import { weeklyExcelRange } from "./weekly-excel-plan";
 import { intakePoolOf, intakeSlots } from "./weekly-intake";
-import { normalizeRackId, resourceRackId, excludedResourceIds, rackEnabled, rackInfo } from "./resource-policy";
+import { normalizeRackId, resourceRackId, excludedResourceIds, rackEnabled, rackInfo, physicalRackKey } from "./resource-policy";
 
 export const rackOf = (r: Resource) => resourceRackId(r) || "未分柜";
-export const physicalRackKey = (r: Resource) => rackInfo(r)?.key ?? JSON.stringify([r.zone, r.family, r.location.trim(), rackOf(r)]);
+export { physicalRackKey } from "./resource-policy";
 export function machineLabel(r: Resource) {
   const rack = rackOf(r);
   const node = r.name.match(/(?:CPU|节点|主机|柜)\s*[-_·]?\s*0*(\d+)\s*机?\s*$/i)?.[1];

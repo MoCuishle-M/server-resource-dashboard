@@ -244,10 +244,11 @@ test("moves and weekly publication both cap the same-rack minimum at the negotia
   assert.deepEqual(sectionIssues(result, result.weeklyPlans[0], "multi"), []);
 });
 
-test("matching rack numbers in different rooms cannot satisfy a weekly same-rack requirement", () => {
+test("normalized cabinet names match within a room but not across rooms during weekly moves", () => {
   const s = weeklyFixture({ desired: 2, negotiated: 2, sameRackCount: 2 });
   const [a, b, c] = s.resources;
-  b.rack = c.rack = a.rack;
+  a.rack = "A02";
+  b.rack = c.rack = "计算柜02";
   a.location = b.location = "A";
   c.location = "B";
   const task = s.bookings.find(x => x.purpose === "周多机任务" && x.resourceId === b.id)!;

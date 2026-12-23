@@ -13,6 +13,7 @@ import { compactRacks } from "@/lib/compact-racks";
 import { timeBlockTitle } from "@/lib/resource-time-blocks";
 import { scheduleNoteDisplay, scheduleNotes } from "@/lib/schedule-notes";
 import { bookingAvailability, priorityLabel } from "@/lib/priority";
+import { routinePlanRange } from "@/lib/routine-assignment";
 
 const localInput = (iso: string) => new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(0, 16);
 const fullTime = (iso: string) => new Intl.DateTimeFormat("zh-CN", {
@@ -483,8 +484,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
             {regular.size ? <div className="schedule-usage-list">{[...regular].sort(([a], [b]) => groupOrder.compare(groupName(a), groupName(b))).map(([groupId, entries]) =>
               <button key={groupId} className="schedule-usage-name" title={entries.map(b => `${groupName(b.groupId)} · ${fullTime(b.startAt)} — ${fullTime(b.endAt)}`).join("\n")} onClick={() => onRoutine(r, range, summaryRange)}>{groupName(groupId)}</button>
             )}</div> : moveContext && r.status === "available" && range.endAt > now && weeklyPlans.some(p =>
-              p.v2?.sections.day.published && p.resourceIds?.includes(r.id) && p.endAt && p.endAt > now &&
-              p.v2.startAt < range.endAt && range.startAt < p.endAt)
+              routinePlanRange(p, r.id, range, now))
               ? <button className="schedule-usage-name muted" aria-label="分配常态使用组" onClick={() => onRoutine(r, range, summaryRange)}>—</button>
               : <span className="muted" aria-label="无常态使用组">—</span>}
           </td>

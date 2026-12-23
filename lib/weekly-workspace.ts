@@ -1,6 +1,7 @@
 import type { Resource, State, UsageRequest, WeeklyPlan, WeeklyServerAssignment, WeeklyServerRow, WeeklySectionName, WeeklySlot, WorkspaceAllocation, WorkspaceDemand, WorkspaceSection, WorkspaceSnapshot } from "./types";
 import { shiftDate, weeklyPlanRange, type TimelineRange } from "./schedule";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
+import { physicalRackKey, resourceRackId } from "./resource-policy";
 
 export const workspaceRange = (p: WeeklyPlan) => ({ startAt: p.v2!.startAt, endAt: weeklyPlanRange(p).endAt });
 // Plans created before guided setup retain their already-established workflow.
@@ -57,8 +58,8 @@ export function meetsRackRequirement(demand: WorkspaceDemand, ids: string[], poo
   const counts = new Map<string, number>();
   for (const id of ids) {
     const r = pool.get(id);
-    if (!r?.rack) continue;
-    const key = JSON.stringify([r.zone, r.location, r.rack]);
+    if (!r || !resourceRackId(r)) continue;
+    const key = physicalRackKey(r);
     const count = (counts.get(key) ?? 0) + 1;
     if (count >= minimum) return true;
     counts.set(key, count);

@@ -21,11 +21,12 @@ const resource = {
 state.resources = [resource];
 const routine = {
   ...state.requests[0], id: "base", weeklySection: "day", groupId: "g1",
+  weeklyPlanId: "legacy-week",
   resourceIds: [resource.id], priority: "normal", status: "approved",
   startAt: "2026-12-13T00:00:00.000Z", endAt: "2026-12-20T00:00:00.000Z", purpose: "常态分配",
 };
 const legacyTask = {
-  ...routine, id: "old-task", weeklySection: undefined, groupId: "g2",
+  ...routine, id: "old-task", weeklySection: undefined, weeklyPlanId: undefined, groupId: "g2",
   startAt: "2026-12-13T04:00:00.000Z", endAt: "2026-12-13T06:00:00.000Z",
   purpose: "历史负载均衡测试",
 };
@@ -35,7 +36,12 @@ state.bookings = state.requests.map(request => ({
   groupId: request.groupId, priority: request.priority, status: "scheduled",
   startAt: request.startAt, endAt: request.endAt, purpose: request.purpose,
 }));
-state.weeklyPlans = [];
+state.weeklyPlans = [{
+  id: "legacy-week", weekStart: "2026-12-07", endAt: routine.endAt, status: "published",
+  allocations: [], deferred: [], confirmations: [], createdAt: routine.startAt, updatedAt: routine.startAt,
+  v3: { inputVersion: 1, pools: {}, regular: [], demands: [],
+    published: { draftId: "legacy", publishedAt: routine.startAt, hosts: [resource.id] } },
+}];
 const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome" });
 
 try {
@@ -82,6 +88,18 @@ try {
   assert.equal(state.bookings.find(b => b.id === routine.id).groupId, "g1");
   assert.equal(state.bookings.find(b => b.id === routine.id).endAt, now);
   assert.equal(state.bookings.find(b => b.id === legacyTask.id).groupId, "g2");
+  await expect(row.locator(".timeline-booking")).toContainText("历史负载均衡测试");
+
+  await usage.getByRole("button", { name: state.groups[3].name, exact: true }).click();
+  await routineDialog.getByRole("checkbox", { name: state.groups[3].name, exact: true }).uncheck();
+  await routineDialog.getByRole("button", { name: "保存常态分配", exact: true }).click();
+  await expect(routineDialog).toHaveCount(0);
+  await usage.getByRole("button", { name: "分配常态使用组", exact: true }).click();
+  await expect(routineDialog.getByRole("checkbox", { name: state.groups[3].name, exact: true })).not.toBeChecked();
+  await routineDialog.getByRole("checkbox", { name: state.groups[4].name, exact: true }).check();
+  await routineDialog.getByRole("button", { name: "保存常态分配", exact: true }).click();
+  await expect(routineDialog).toHaveCount(0);
+  await expect(usage).toContainText(state.groups[4].name);
   await expect(row.locator(".timeline-booking")).toContainText("历史负载均衡测试");
 
   await page.getByRole("button", { name: "申请资源", exact: true }).click();

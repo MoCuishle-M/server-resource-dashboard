@@ -53,6 +53,8 @@ export function rackEnabled(resource: Resource, settings?: SiteSettings) {
   return !rack || (!excluded.includes(rack.key) && !excluded.includes(rack.legacyKey));
 }
 
+export const physicalRackKey = (r: Resource) => rackInfo(r)?.key ?? JSON.stringify([r.zone, r.family, r.location.trim(), resourceRackId(r) || "未分柜"]);
+
 export function excludedResourceIds(s: Pick<State, "resources" | "settings">) {
   return new Set(s.resources.filter(r => !rackEnabled(r, s.settings)).map(r => r.id));
 }
