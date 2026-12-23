@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { legacyPendingRequest } from "./legacy-request";
 import { activeBookings, emptyState, groupUsage, mutate, serializePublic } from "../lib/domain";
 import { priorityAdjustmentPreview } from "../lib/priority-adjustment";
 import { displayBookings } from "../lib/priority";
@@ -11,7 +12,7 @@ import { loadState, saveState } from "../lib/repository";
 const now = "2026-10-23T00:00:00.000Z", startAt = "2026-10-23T01:00:00.000Z", endAt = "2026-10-23T11:00:00.000Z";
 const admin: Actor = { userId: "a", displayName: "管理员", email: "a@test", role: "admin", groupId: "", employeeId: "" };
 const contact: Actor = { ...admin, userId: "c", role: "contact", groupId: "g1" };
-const act = (s: State, action: Record<string, unknown>, who = admin, at = now) => mutate(s, who, action as never, at);
+const act = (s: State, action: Record<string, unknown>, who = admin, at = now) => action.type === "request.create" ? legacyPendingRequest(s, who, action as never, at) : mutate(s, who, action as never, at);
 function setup(shared = true) {
   let s = emptyState();
   for (let i = 0; i < 2; i++) s = act(s, { type: "resource.save", resource: { name: `server${i}`, ip: `192.0.2.${i + 1}`, type: "A3", accessMode: "bare", sharingMode: shared ? "shared" : "exclusive", status: "available", location: "", note: "" } });

@@ -323,7 +323,7 @@ function publishWeeklyExcelBookings(s: State, p: WeeklyPlan, segments: ReturnTyp
     s.bookings.push({
       id: crypto.randomUUID(), requestId: request.id, resourceId: row.resourceId, groupId: row.groupId, startAt,
       endAt: row.endAt, purpose, priority: "normal", status: "scheduled", parentId: "", createdAt: now, updatedAt: now,
-      ...(intake ? { weeklyUse: row.kind === "multi" ? "multi" as const : "regular" as const } : {}),
+      weeklyUse: row.kind === "multi" ? "multi" : "regular",
       ...(row.sharedRoutine ? { sharedRoutine: true as const } : {}),
     });
   }

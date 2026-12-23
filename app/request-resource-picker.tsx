@@ -8,7 +8,7 @@ import { resourceSharingMode } from "@/lib/domain";
 import { overlappingTimeBlocks } from "@/lib/resource-time-blocks";
 import ResourceTypeFilter from "./resource-type-filter";
 
-export default function RequestResourcePicker({ resources, selected, used, onChange, bookings = [], range, priority = "normal" }: {
+export default function RequestResourcePicker({ resources, selected, used, onChange, bookings = [], range, priority = "high" }: {
   resources: Resource[]; selected: string[]; used: Set<string>; onChange: (ids: string[]) => void;
   bookings?: Booking[]; range?: { startAt: string; endAt: string }; priority?: Priority;
 }) {
@@ -21,7 +21,7 @@ export default function RequestResourcePicker({ resources, selected, used, onCha
   const available = resources.filter(r => r.status === "available" && !r.deleted);
   const matches = resourceSearch(query);
   const visible = available.filter(r => matches(r) && (types === null || types.includes(r.type)) && (!onlySelected || selected.includes(r.id)))
-    .map(resource => ({ resource, preview: range ? requestPriorityPreview(resource, bookings, range, priority) : null }));
+    .map(resource => ({ resource, preview: range ? requestPriorityPreview(resource, bookings, range, priority, true) : null }));
   const selectableIds = new Set(visible.filter(({ preview }) => !preview?.timeBlocks.length).map(({ resource }) => resource.id));
   const visibleSelectedCount = selected.filter(id => selectableIds.has(id)).length;
   const allVisibleSelected = selectableIds.size > 0 && visibleSelectedCount === selectableIds.size;

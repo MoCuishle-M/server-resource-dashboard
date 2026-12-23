@@ -10,6 +10,7 @@ import { makeWeeklyDemandWorkbook, makeWeeklyExcelWorkbook, readWeeklyExcelWorkb
 import { currentWeeklyWindowRules, parseWeeklyExcelTime, rackKey, validateWeeklyExcel, weeklyDayCapacity, weeklyDayShareCount, weeklyExcelRange, weeklyPoolOf, weeklyWindows } from "../lib/weekly-excel-plan";
 import type { Actor, Booking, Resource, UsageRequest, WeeklyExcelRow, WeeklyPoolId } from "../lib/types";
 import { intakeSlots, validateIntakeWorkbook } from "../lib/weekly-intake";
+import { routineAssignment, routinePlanRange } from "../lib/routine-assignment";
 
 const now = "2030-01-01T02:00:00.000Z", week = "2030-01-07";
 const admin: Actor = { role: "admin", userId: "admin", groupId: "", displayName: "管理员", email: "admin@example.test", employeeId: "" };
@@ -179,6 +180,31 @@ function submitRequests(f: ReturnType<typeof fixture>) {
   f.run("close");
   return { day, other, multi };
 }
+
+test("a cleared published Excel routine can be assigned again from the timeline", () => {
+  const f = fixture();
+  f.run("close");
+  f.run("import", { workbook: {
+    planId: f.plan().id, inputVersion: f.w().inputVersion, windowRulesVersion: currentWeeklyWindowRules,
+    decisions: [], rows: f.w().regular,
+  } });
+  f.run("publish", { draftId: f.w().draft!.id });
+  const resourceId = f.machines[0][0].id;
+  const range = weeklyExcelRange(week);
+  const handover = "2030-01-07T08:00:00.000Z", reassignedAt = "2030-01-07T09:00:00.000Z";
+  const action = { type: "routine.assign", resourceId, planId: f.plan().id, range };
+  const cleared = mutate(f.state(), admin, { ...action, groupIds: [] }, handover);
+  const plan = cleared.weeklyPlans[0];
+  assert.ok(routinePlanRange(plan, resourceId, range, reassignedAt));
+  assert.deepEqual(routineAssignment(cleared, resourceId, range, reassignedAt)?.groupIds, []);
+  const changed = mutate(cleared, admin, { ...action, groupIds: ["g2"] }, reassignedAt);
+  const owners = (at: string) => changed.bookings.filter(b => b.resourceId === resourceId &&
+    ["released", "scheduled"].includes(b.status) && b.startAt <= at && at < b.endAt).map(b => b.groupId);
+  assert.deepEqual(owners("2030-01-07T07:00:00.000Z"), ["g1"]);
+  assert.deepEqual(owners(handover), []);
+  assert.deepEqual(owners(reassignedAt), ["g2"]);
+  assert.deepEqual(owners(range.endAt), []);
+});
 
 test("four pools and Monday 14:00 handoff; v3 setup and requests are permission-scoped", () => {
   const f = fixture(), r = weeklyExcelRange(week);

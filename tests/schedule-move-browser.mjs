@@ -132,9 +132,9 @@ try {
 
   state = publishedWeek();
   await openSchedule();
-  const multi = row("192.0.2.1").getByRole("button", { name: /^多机任务 · .*周计划训练/ });
+  const multi = row("192.0.2.1").getByRole("button", { name: /^历史任务 · .*周计划训练/ });
   await multi.click({ modifiers: ["Shift"] });
-  const routine = row("192.0.2.9").getByRole("button", { name: /常态训练/ });
+  const routine = row("192.0.2.9").locator(".schedule-usage-cell button");
   await expect(routine).toBeVisible();
   await expect(routine).not.toHaveAttribute("aria-label", /多机任务/);
   await page.getByLabel("移动到目标机器").selectOption("r-11-1");
@@ -148,7 +148,7 @@ try {
   if (writes !== 1) throw new Error("Review must not commit routine changes");
   await page.getByRole("button", { name: "确认调整", exact: true }).click();
   await expect(page.getByRole("region", { name: "批量调整草稿" })).toHaveCount(0);
-  await expect(row("192.0.2.9").getByRole("button", { name: /^多机任务 · .*周计划训练/ })).toBeVisible();
+  await expect(row("192.0.2.9").getByRole("button", { name: /^历史任务 · .*周计划训练/ })).toBeVisible();
   if (writes !== 2) throw new Error("Weekly move and routine changes must share one commit");
   console.log("PASS: weekly task and ordinary labels, exact routine impact before confirmation, single commit");
 

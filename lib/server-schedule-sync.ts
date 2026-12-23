@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DomainError } from "./domain";
+import { classifyBookings } from "./priority";
 import type { State, WeeklyPlan } from "./types";
 
 const key = z.string().min(1).max(120);
@@ -27,10 +28,10 @@ export function serverScheduleProjection(s: State, targets: string[], now: strin
   const resources = s.resources.filter(r => ids.has(r.id) && !r.deleted && !r.hidden)
     .map(r => ({ id: r.id, ip: r.ip, status: r.status, sharingMode: r.sharingMode, deleted: false,
       timeBlocks: r.timeBlocks?.filter(b => b.endAt > cutoff).map(b => ({ kind: b.kind, status: b.status, startAt: b.startAt, endAt: b.endAt })) }));
-  const bookings = s.bookings.filter(b => ids.has(b.resourceId) && b.status === "scheduled" && b.endAt > cutoff)
+  const bookings = classifyBookings(s.bookings, s.requests).filter(b => ids.has(b.resourceId) && b.status === "scheduled" && b.endAt > cutoff)
     .map(b => ({
       id: b.id, resourceId: b.resourceId, requestId: b.requestId, priority: b.priority, groupId: b.groupId,
-      startAt: b.startAt, endAt: b.endAt, status: b.status, sharedRoutine: b.sharedRoutine, weeklyUse: b.weeklyUse,
+      startAt: b.startAt, endAt: b.endAt, status: b.status, sharedRoutine: b.sharedRoutine, weeklyUse: b.weeklyUse ?? "multi",
     }));
   const requests = new Set(bookings.map(b => b.requestId)), groups = new Set(bookings.map(b => b.groupId));
   const published = s.weeklyPlans.filter(p => p.v3?.published && p.endAt && p.endAt > now)

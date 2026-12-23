@@ -52,6 +52,8 @@ export type Account = {
   createdAt: string;
 };
 export type UsageRequest = {
+  // Explicit exclusive task; stored requests from older versions may omit this.
+  exclusiveUse?: true;
   weeklySection?: WeeklySectionName;
   weeklyExclusive?: boolean;
   id: string;
@@ -95,6 +97,7 @@ export type Booking = {
   dedicated?: true;
   // Only the co-assigned day bookings share. The inventory mode stays unchanged.
   sharedRoutine?: true;
+  // Regular assignments form the baseline. Multi denotes an exclusive time window, including one machine.
   weeklyUse?: "regular" | "multi";
   status: "scheduled" | "cancelled" | "preempted" | "released";
   parentId: string;
@@ -117,7 +120,13 @@ export type Audit = {
 };
 export type WeeklyServerAssignment = { groupId: string; purpose: string; demandId?: string; lineId?: string };
 export type WeeklyServerRow = { resourceId: string; assignments: WeeklyServerAssignment[]; specialNote: string };
-export type SiteSettings = { announcement: string; authorSignature: string; weeklyDefaults?: WeeklyServerRow[]; weeklyPoolIds?: string[] };
+export type SiteSettings = {
+  announcement: string;
+  authorSignature: string;
+  weeklyDefaults?: WeeklyServerRow[];
+  weeklyPoolIds?: string[];
+  excludedRacks?: string[];
+};
 export type AdminInvitation = {
   id: string;
   email: string;
@@ -187,6 +196,8 @@ export type WeeklyAllocation = {
   note: string;
 };
 export type WeeklyPlan = {
+  // Bounds where actual routine bookings supersede the original publication snapshot.
+  routineEdits?: (WeeklyPeriod & { resourceId: string })[];
   // Derived before redacting hidden machines from a contact's history.
   hasBlueRoutine?: boolean;
   v3?: WeeklyExcelPlan;

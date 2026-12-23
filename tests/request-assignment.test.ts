@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { legacyPendingRequest } from "./legacy-request";
 import { activeBookings, emptyState, mutate, serializePublic } from "../lib/domain";
 import type { Actor, State } from "../lib/types";
 
@@ -7,7 +8,7 @@ const now = "2026-10-22T00:00:00.000Z";
 const startAt = "2026-10-22T01:00:00.000Z", endAt = "2026-10-22T11:00:00.000Z";
 const admin: Actor = { userId: "admin", displayName: "管理员", email: "a@example.test", role: "admin", groupId: "", employeeId: "" };
 const contact: Actor = { ...admin, userId: "contact", displayName: "接口人", role: "contact", groupId: "g1" };
-const act = (s: State, action: Record<string, unknown>, actor = admin, at = now) => mutate(s, actor, action as never, at);
+const act = (s: State, action: Record<string, unknown>, actor = admin, at = now) => action.type === "request.create" ? legacyPendingRequest(s, actor, action as never, at) : mutate(s, actor, action as never, at);
 function setup(approved = true) {
   let s = emptyState();
   for (let i = 1; i <= 3; i++) s = act(s, { type: "resource.save", resource: {

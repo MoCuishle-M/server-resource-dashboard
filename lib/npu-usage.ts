@@ -1,4 +1,5 @@
 import { bookingAvailability } from "./priority";
+import { blueRackNumber, rackEnabled } from "./resource-policy";
 import { scopedUsageSpans, type UsageScope, type UsageSpan } from "./npu-usage-scope";
 import { shiftDate } from "./schedule";
 import type { State } from "./types";
@@ -88,7 +89,7 @@ function effectiveSpans(state: Pick<State, "bookings">, resource: State["resourc
 }
 
 export function analyzeUsage(
-  state: Pick<State, "resources" | "groups" | "bookings">,
+  state: Pick<State, "resources" | "groups" | "bookings"> & Partial<Pick<State, "settings">>,
   days: NpuDay[],
   latest: NpuLatest[],
   range: UsageRange,
@@ -97,7 +98,9 @@ export function analyzeUsage(
   previouslySampled?: ReadonlySet<string>,
   scope?: UsageScopeOptions,
 ) {
-  const resources = new Map(state.resources.map(resource => [resource.id, resource]));
+  // Apply before aggregation so the fleet denominator, group hours and detail views agree.
+  const included = state.resources.filter(resource => rackEnabled(resource, state.settings));
+  const resources = new Map(included.map(resource => [resource.id, resource]));
   const sampledDays = days.filter(day => Object.keys(day.samples).length > 0);
   const dayData = new Map(days.map(day => [`${day.resourceId}/${day.day}`, day]));
   const hosts = new Map<string, { expected: number; snapshot: NpuSnapshot | null }>();
@@ -106,7 +109,7 @@ export function analyzeUsage(
   }
   for (const host of latest) hosts.set(host.resourceId, host);
   const sampledResources = new Set(sampledDays.map(day => day.resourceId));
-  const pendingMachines = state.resources
+  const pendingMachines = included
     .filter(resource => resource.zone === "blue" && resource.status === "available" &&
       !resource.hidden && !resource.deleted && resource.ip.trim() &&
       !hosts.has(resource.id) && !previouslySampled?.has(resource.id))
@@ -188,11 +191,5 @@ export function analyzeUsage(
 export type NpuAnalysis = ReturnType<typeof analyzeUsage>;
 
 export function isBlueRack04(resource: Pick<State["resources"][number], "zone" | "rack" | "name">) {
-  const name = resource.name.trim();
-  const blue = resource.zone === "blue" || !resource.zone && name.startsWith("蓝区");
-  if (!blue) return false;
-  if (resource.rack?.trim()) {
-    return /^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜|A|B)?\s*0*4$/i.test(resource.rack.trim());
-  }
-  return /^(?:蓝区[\s·-]*)?(?:计算柜|机柜|柜)\s*0*4(?!\d)/.test(name);
+  return blueRackNumber(resource) === 4;
 }

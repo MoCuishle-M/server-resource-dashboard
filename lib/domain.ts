@@ -11,13 +11,14 @@ import type {
 import { lingshuStatusLabels, platformGroup, PLATFORM_GROUP_ID, resourceLingshuStatus } from "./lingshu";
 import { partialCancellationPlan } from "./booking-adjustment";
 import { extensionResourceIds } from "./request-extension";
-import { resourceStatusLabels, visibleResourceState } from "./resource-policy";
+import { concreteExcludedRacks, excludedRacks, inventoryRacks, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
-import { protectedRange, reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
+import { reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
+import { routineAssignment, applyRoutineAssignment } from "./routine-assignment";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
 import { applyWeeklyExcelAction } from "./weekly-excel-actions";
-import { bookingAvailability, bookingOutranks, displacesBooking, priorityLabel, priorityRank } from "./priority";
+import { bookingAvailability, bookingOutranks, classifyBookings, displacesBooking, isRoutineBooking, priorityLabel, priorityRank } from "./priority";
 import { intakeScheduleSummary } from "./weekly-intake";
 import { priorityAdjustmentPlan } from "./priority-adjustment";
 import { currentGroupContacts } from "./group-contact";
@@ -70,8 +71,12 @@ export function overlaps(
   );
 }
 export function activeBookings(s: State, now: string) {
+  const excluded = excludedResourceIds(s);
+  return effectiveBookings(s, now, id => !excluded.has(id));
+}
+function effectiveBookings(s: State, now: string, include: (id: string) => boolean) {
   const resources = new Map(s.resources.map(r => [r.id, r]));
-  const current = s.bookings.filter(b => b.status === "scheduled" && b.startAt <= now && b.endAt > now
+  const current = classifyBookings(s.bookings, s.requests).filter(b => include(b.resourceId) && b.status === "scheduled" && b.startAt <= now && b.endAt > now
     && !currentTimeBlock(resources.get(b.resourceId), now));
   const byResource = new Map<string, Booking[]>();
   for (const b of current) {
@@ -85,13 +90,16 @@ export function activeBookings(s: State, now: string) {
 export function resourceSharingMode(resource?: Pick<Resource, "sharingMode">) {
   return resource?.sharingMode ?? "exclusive";
 }
+
 const exclusiveWeeklyRequest = (r?: UsageRequest) => r?.weeklySection === "multi" || r?.weeklyExclusive;
 
 export function approvalConflicts(s: State, request: UsageRequest, notBefore?: string) {
   const range = notBefore && request.startAt < notBefore ? { ...request, startAt: notBefore } : request;
   if (range.endAt <= range.startAt) return [];
-  return s.bookings.filter(b => {
+  return classifyBookings(s.bookings, s.requests).filter(b => {
     if (b.status !== "scheduled" || !request.resourceIds.includes(b.resourceId) || !overlaps(b, range)) return false;
+    if (isRoutineBooking(b) && (request.exclusiveUse || request.priority !== "normal")) return false;
+    if (request.exclusiveUse || b.weeklyUse === "multi") return true;
     return b.sharedRoutine || resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) === "exclusive"
       || exclusiveWeeklyRequest(request) || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId))
       || (priorityRank[b.priority] < priorityRank[request.priority] && displacesBooking(b, s.bookings, range));
@@ -102,9 +110,8 @@ export function currentResourceUsage(
   resourceId: string,
   now: string,
 ) {
-  const bookings = activeBookings(s, now).filter(
-    (b) => b.resourceId === resourceId,
-  );
+  // Inventory must still show live reservations when an admin inspects a disabled rack.
+  const bookings = effectiveBookings(s, now, id => id === resourceId);
   return {
     bookings,
     groupIds: [...new Set(bookings.map((b) => b.groupId))],
@@ -115,21 +122,23 @@ export function currentResourceUsage(
   };
 }
 export function groupUsage(s: State, groupId: string, now: string) {
+  const excluded = excludedResourceIds(s);
   const count = new Set(
     activeBookings(s, now)
       .filter((b) => b.groupId === groupId)
       .map((b) => b.resourceId),
   ).size;
   const byResource = new Map<string, { start: number; end: number }[]>();
-  for (const b of s.bookings) {
+  const bookings = classifyBookings(s.bookings, s.requests);
+  for (const b of bookings) {
     if (
-      b.groupId !== groupId ||
+      excluded.has(b.resourceId) || b.groupId !== groupId ||
       !["scheduled", "released"].includes(b.status) ||
       b.startAt >= now
     )
       continue;
     const ranges = byResource.get(b.resourceId) ?? [];
-    for (const segment of bookingAvailability(b, s.bookings,
+    for (const segment of bookingAvailability(b, bookings,
       resourceSharingMode(s.resources.find(r => r.id === b.resourceId)) === "shared",
       s.resources.find(r => r.id === b.resourceId)?.timeBlocks)) {
       if (!segment.blockedBy.length && !segment.blockedByTimeBlocks.length && segment.startAt < now) ranges.push({
@@ -201,6 +210,7 @@ export function mutate(
   now = new Date().toISOString(),
 ): State {
   const s: State = structuredClone(original);
+  s.bookings = classifyBookings(s.bookings, s.requests);
   const admin = actor.role === "admin";
   const contact = admin || actor.role === "contact";
   function needAdmin() {
@@ -275,11 +285,13 @@ export function mutate(
       fail("部分服务器的末段预约已取消或被抢占，请重新提交续期申请", 409);
     for (const id of resourceIds) {
       const resource = s.resources.find(x => x.id === id && !x.deleted);
+      if (resource && !rackEnabled(resource, s.settings)) fail("续期包含未启用的机柜，请重新申请", 409);
       if (!resource || resource.status !== "available") fail("部分服务器故障、维护中、不可用或已删除，无法续期", 409);
       validateTimeBlocks(resource, { startAt, endAt });
       if (s.bookings.some(b => b.resourceId === id && b.requestId !== r.id
         && b.status === "scheduled" && overlaps(b, { startAt, endAt })
-        && (b.sharedRoutine || resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
+        && !(isRoutineBooking(b) && (r.exclusiveUse || r.priority !== "normal"))
+        && (r.exclusiveUse || b.weeklyUse === "multi" || b.sharedRoutine || resourceSharingMode(resource) === "exclusive" || exclusiveWeeklyRequest(r)
           || exclusiveWeeklyRequest(s.requests.find(q => q.id === b.requestId)) || priorityRank[b.priority] !== priorityRank[r.priority])))
         fail(`${resource.name} 在延长时段已有预约，请调整结束时间或先协调资源`, 409);
     }
@@ -441,11 +453,22 @@ export function mutate(
       fail("服务器名称重复");
   }
   if (action.type.startsWith("weekly.")) {
+    const inventory = s.resources;
+    // Clearing only releases bookings and must work on disabled cabinets as well.
+    const constrainLegacyAllocation = !action.type.startsWith("weekly.meeting.") && action.type !== "weekly.table.clear";
+    if (constrainLegacyAllocation) s.resources = legacyPlanningResources(s);
     if (action.type.startsWith("weekly.v3.")) applyWeeklyExcelAction(s, actor, action, now, { fail, audit });
     else if (action.type !== "weekly.meeting.start" && action.planId && s.weeklyPlans.some(p => p.v3 && p.id === action.planId)) fail("该周的排期方式已更新，请重新打开计划", 409);
     else if (action.type.startsWith("weekly.v2.")) applyWorkspaceAction(s, actor, action, now, { fail, audit });
     else if (action.type.startsWith("weekly.table.")) applyWeeklyTableAction(s, actor, action, now, { fail, audit });
     else applyWeeklyAction(s, actor, action, now, { fail, audit });
+    if (constrainLegacyAllocation) {
+      s.resources = inventory;
+      const excluded = excludedResourceIds(s);
+      const outside = (state: State) => state.bookings.filter(b => excluded.has(b.resourceId));
+      if (excluded.size && JSON.stringify(outside(original)) !== JSON.stringify(outside(s)))
+        fail("排期涉及未启用的机柜，请先调整分配范围", 409);
+    }
     s.revision++;
     return s;
   }
@@ -459,6 +482,8 @@ export function mutate(
         bookingId: text(move?.bookingId, "排期", 100),
         resourceId: text(move?.resourceId, "目标机器", 100),
       }));
+      const excluded = excludedResourceIds(s);
+      if (moves.some(m => excluded.has(m.resourceId))) fail("目标机柜未启用，请重新选择", 409);
       const result = previewScheduleMoves(s, moves, now, actor);
       if (result.error) fail(result.error.message, result.error.status);
       const { conflicts, bookings, requests, weeklyPlans, affectedBookingIds, routineChanges, priorityReplacements } = result.schedule;
@@ -475,6 +500,31 @@ export function mutate(
       const urgent = priorityReplacements.filter(change => change.priority === "urgent").length;
       const replaced = priorityReplacements.length ? `，已确认替换高优 ${priorityReplacements.length - urgent} 段、紧急 ${urgent} 段` : "";
       audit("批量换机", "booking", [...affectedBookingIds].join(","), `调整 ${moves.length} 条排期的机器${impact}${replaced}`, before, after);
+      break;
+    }
+    case "site.racks": {
+      needAdmin();
+      const racks = inventoryRacks(s.resources);
+      const changes = action.changes;
+      if (!Array.isArray(changes) || !changes.length || changes.length > racks.size) fail("请选择要调整的机柜");
+      const before = excludedRacks(s.settings);
+      const excluded = new Set(concreteExcludedRacks(s.settings, s.resources));
+      const changed = new Set<string>();
+      const summary: string[] = [];
+      for (const change of changes) {
+        const aliases = [...racks.values()].filter(r => r.legacyKey === change?.key);
+        const rack = racks.get(change?.key) ?? (aliases.length === 1 ? aliases[0] : undefined);
+        if (!rack || typeof change.visible !== "boolean" || changed.has(rack.key))
+          fail("机柜选择无效，请刷新后重试");
+        changed.add(rack.key);
+        if (change.visible) excluded.delete(rack.key);
+        else excluded.add(rack.key);
+        summary.push((change.visible ? "启用" : "停用") + rack.title);
+      }
+      const after = [...excluded].sort();
+      s.settings.excludedRacks = after;
+      audit("修改机柜范围", "settings", "main", summary.join("、"),
+        { excludedRacks: before }, { excludedRacks: after });
       break;
     }
     case "site.settings": {
@@ -859,6 +909,7 @@ export function mutate(
       for (const id of resourceIds) {
         const r = s.resources.find((r) => r.id === id && !r.deleted);
         if (!r || (r.hidden && !admin)) fail("部分服务器不存在或不可见，请重新选择", 409);
+        if (!rackEnabled(r, s.settings)) fail("申请包含未启用的机柜，请重新选择", 409);
         if (r.status !== "available")
           fail("部分服务器维护中或不可用，请重新选择", 409);
       }
@@ -871,7 +922,7 @@ export function mutate(
       if (Date.parse(endAt) - Date.parse(startAt) > 366 * 86400000)
         fail("单次预约最长366天");
       for (const id of resourceIds) validateTimeBlocks(s.resources.find(r => r.id === id)!, { startAt, endAt });
-      if (!["normal", "high", "urgent"].includes(action.priority as string))
+      if (!["high", "urgent"].includes(action.priority as string))
         fail("任务优先级不正确");
       const r: UsageRequest = {
         id: crypto.randomUUID(),
@@ -881,6 +932,7 @@ export function mutate(
         endAt,
         purpose: text(action.purpose, "任务用途", 1000),
         priority: action.priority as Priority,
+        exclusiveUse: true,
         status: "pending",
         applicantId: actor.userId,
         applicantName: actor.displayName,
@@ -913,6 +965,7 @@ export function mutate(
         const effectiveStart = r.startAt < now ? now : r.startAt;
         for (const id of r.resourceIds) {
           const resource = s.resources.find((x) => x.id === id && !x.deleted);
+          if (resource && !rackEnabled(resource, s.settings)) fail("申请包含未启用的机柜，无法批准", 409);
           if (!resource || resource.status !== "available")
             fail("服务器已删除、维护中或不可用", 409);
           validateTimeBlocks(resource, { startAt: effectiveStart, endAt: r.endAt });
@@ -933,7 +986,7 @@ export function mutate(
             fail("只能抢占优先级低于当前任务的预约", 409);
           for (const b of conflicts) {
             const old = { ...b };
-            if (b.sharedRoutine || resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
+            if (r.exclusiveUse || b.weeklyUse === "multi" || isRoutineBooking(b) || b.sharedRoutine || resourceSharingMode(s.resources.find(x => x.id === b.resourceId)) === "shared") {
               audit("高优任务抢占", "booking", b.id,
                 `${s.resources.find(x => x.id === b.resourceId)!.name}：低优排期保留，重叠时段暂不可用：${note}`,
                 old, { booking: b, blockedByRequestId: r.id, startAt: effectiveStart > b.startAt ? effectiveStart : b.startAt,
@@ -978,6 +1031,7 @@ export function mutate(
             endAt: r.endAt,
             purpose: r.purpose,
             priority: r.priority,
+            ...(r.exclusiveUse ? { weeklyUse: "multi" as const } : {}),
             status: "scheduled",
             parentId: "",
             createdAt: now,
@@ -1005,7 +1059,7 @@ export function mutate(
       if (r.status !== "approved" || r.endAt <= now) fail("原预约已结束或尚未批准，请重新申请", 409);
       if (!admin && r.pendingExtension) fail("已有待审批续期申请，请等待管理员处理", 409);
       const endAt = new Date(text(action.endAt, "新的结束时间", 64)).toISOString();
-      const resourceIds = extensionResourceIds(r, s.bookings, now, false, s.resources);
+      const resourceIds = extensionResourceIds(r, s.bookings, now, false, s.resources.filter(x => rackEnabled(x, s.settings)));
       validateExtension(r, endAt, resourceIds);
       const note = text(action.note ?? "", "续期说明", 1000, false);
       if (admin) applyExtension(r, endAt, resourceIds, note);
@@ -1038,7 +1092,8 @@ export function mutate(
       const r = findRequest();
       if (!["pending", "approved"].includes(r.status) || r.endAt <= now) fail("只能调整尚未结束的待审批申请或已批准排期", 409);
       if (r.pendingExtension) fail("请先处理待审批续期申请，再调整优先级", 409);
-      if (!["normal", "high", "urgent"].includes(action.priority as string)) fail("优先级不正确");
+      const exclusive = r.exclusiveUse || r.weeklySection === "multi";
+      if (!(exclusive ? ["high", "urgent"] : ["normal", "high", "urgent"]).includes(action.priority as string)) fail("优先级不正确");
       const priority = action.priority as Priority;
       if (r.priority === priority) fail("优先级未发生变化");
       const resourceIds = ids(action.resourceIds, "需要调整的服务器");
@@ -1065,6 +1120,10 @@ export function mutate(
       const oldBookings = structuredClone(bookings);
       const plan = priorityAdjustmentPlan(s.bookings, r.id, resourceIds, priority, now);
       if (!plan.length) fail("所选服务器已无可调整的排期", 409);
+      if (exclusive && plan.some(change => s.bookings.some(b => b.requestId !== r.id &&
+        b.resourceId === change.booking.resourceId && b.status === "scheduled" &&
+        !isRoutineBooking(b) && b.priority === priority && overlaps(b, change))))
+        fail("调整后与其他同级独占任务重叠，请先协调时段", 409);
       let target = r;
       if (resourceIds.length < r.resourceIds.length) {
         target = { ...r, id: crypto.randomUUID(), sourceRequestId: r.sourceRequestId ?? r.id,
@@ -1088,6 +1147,29 @@ export function mutate(
           bookings: s.bookings.filter(b => b.requestId === target.id && selected.has(b.resourceId)), note });
       break;
     }
+    case "routine.assign": {
+      needAdmin();
+      const resourceId = text(action.resourceId, "服务器");
+      const range = action.range as { startAt?: unknown; endAt?: unknown } | undefined;
+      if (!range || typeof range.startAt !== "string" || typeof range.endAt !== "string" ||
+          !Number.isFinite(Date.parse(range.startAt)) || !Number.isFinite(Date.parse(range.endAt))) fail("排期范围无效");
+      const normalized = { startAt: new Date(range.startAt).toISOString(), endAt: new Date(range.endAt).toISOString() };
+      const assignment = routineAssignment(s, resourceId, normalized, now);
+      if (!assignment || assignment.plan?.id !== action.planId) fail("常态分配已变化或时段已结束，请刷新后重试", 409);
+      if (!Array.isArray(action.groupIds) || action.groupIds.length > 200 ||
+          action.groupIds.some(id => typeof id !== "string" || !s.groups.some(g => g.id === id))) fail("使用组无效");
+      const groupIds = [...new Set(action.groupIds as string[])];
+      if (groupIds.length === assignment.groupIds.length && groupIds.every(id => assignment.groupIds.includes(id))) fail("常态使用组未变化");
+      if (s.bookings.some(b => b.resourceId === resourceId && b.status === "scheduled" && isRoutineBooking(b) &&
+          overlaps(b, assignment) && s.requests.some(q => q.id === b.requestId && q.pendingExtension)))
+        fail("请先处理待审批的常态续期", 409);
+      const before = { groupIds: assignment.groupIds, startAt: assignment.startAt, endAt: assignment.endAt };
+      applyRoutineAssignment(s, assignment, groupIds, actor, now);
+      const names = (groups: string[]) => groups.map(id => s.groups.find(g => g.id === id)?.name ?? id).join("、") || "无";
+      audit("调整常态使用组", "resource", resourceId, `${names(assignment.groupIds)} → ${names(groupIds)}`,
+        before, { ...before, groupIds });
+      break;
+    }
     case "request.reassign": {
       needAdmin();
       const r = findRequest();
@@ -1109,6 +1191,8 @@ export function mutate(
       const before = structuredClone(r);
       const selected = new Set(resourceIds);
       const bookings = s.bookings.filter(b => b.requestId === r.id && selected.has(b.resourceId));
+      if (bookings.some(b => isRoutineBooking(b) && b.startAt < now))
+        fail("已生效的常态归属请在使用排期中调整，以保留历史使用记录", 409);
       const oldBookings = structuredClone(bookings);
       let target = r;
       if (resourceIds.length < r.resourceIds.length) {
@@ -1221,18 +1305,6 @@ export function mutate(
     default:
       fail("未知操作");
   }
-  // Also cover extensions, approval, priority changes and timeline moves.
-  if (s.weeklyPlans.some(p => p.v2?.meeting?.reservedRacks.length)) {
-    const old = new Map(original.bookings.map(b => [b.id,b]));
-    const dedicated = dedicatedBooking(s.requests);
-    for (const b of s.bookings) {
-      if (b.status !== "scheduled" || b.endAt <= now || !dedicated(b)) continue;
-      const previous = old.get(b.id);
-      if (previous?.status === "scheduled" && previous.resourceId === b.resourceId && previous.startAt <= b.startAt
-        && previous.endAt >= b.endAt && previous.priority === b.priority) continue;
-      if (protectedRange(s,b.resourceId,b)) fail("常占柜不能安排多机或抢占任务",409);
-    }
-  }
   s.revision++;
   return s;
 }
@@ -1244,8 +1316,10 @@ export function serializePublic(
 ) {
   const weekly = visibleWeeklyState(s, actor);
   const originalPlans = new Map(s.weeklyPlans.map(plan => [plan.id, plan]));
+  s = { ...s, bookings: classifyBookings(s.bookings, s.requests) };
   const isDedicated = dedicatedBooking(s.requests);
   s = visibleResourceState(s, actor);
+  const visibleRacks = actor.role !== "admin" && s.settings.excludedRacks ? inventoryRacks(s.resources) : null;
   return {
     ...s,
     ...weekly,
@@ -1256,7 +1330,10 @@ export function serializePublic(
     groups: currentGroupContacts(s),
     bookings: s.bookings.map(booking => booking.priority === "normal" && isDedicated(booking)
       ? { ...booking, dedicated: true as const } : booking),
-    settings: actor.role === "admin" ? s.settings : { announcement: s.settings.announcement, authorSignature: s.settings.authorSignature },
+    settings: actor.role === "admin" ? s.settings : {
+      announcement: s.settings.announcement, authorSignature: s.settings.authorSignature,
+      ...(visibleRacks && { excludedRacks: concreteExcludedRacks(s.settings, s.resources).filter(rack => visibleRacks.has(rack)) }),
+    },
     invitations: actor.role === "admin" ? s.invitations : [],
     accounts:
       actor.role === "admin"

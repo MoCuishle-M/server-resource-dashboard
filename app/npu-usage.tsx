@@ -2,7 +2,8 @@
 
 import { useEffect, useId, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { chinaDate } from "@/lib/domain";
-import { analyzeUsage, dayMs, isBlueRack04, minuteMs, usageRange, type MinuteSample, type NpuAnalysis, type NpuDay } from "@/lib/npu-usage";
+import { analyzeUsage, dayMs, minuteMs, usageRange, type MinuteSample, type NpuAnalysis, type NpuDay } from "@/lib/npu-usage";
+import { excludedResourceIds } from "@/lib/resource-policy";
 import type { UsageScope } from "@/lib/npu-usage-scope";
 import { shiftDate } from "@/lib/schedule";
 import type { Booking, State } from "@/lib/types";
@@ -41,8 +42,8 @@ const states: Record<string, string> = {
 
 function demoAnalysis(state: State, start: string, end: string, groupId: string, resourceId: string, scope?: UsageScope) {
   const range = usageRange(start, end, Date.now());
-  const hosts = [...state.resources.slice(0, 3), ...state.resources.filter(resource =>
-    resource.id.startsWith("demo-fleet-") && resource.status === "available")];
+  const hosts = state.resources.filter((resource, index) =>
+    index < 3 || (resource.id.startsWith("demo-fleet-") && resource.status === "available"));
   const groups = state.groups.slice(0, 3);
   const bookings: Booking[] = [];
   const routineBookingIds = new Set<string>();
@@ -81,7 +82,7 @@ function demoAnalysis(state: State, start: string, end: string, groupId: string,
       if (host === 0 || host >= 3) assign((host + 2) % 3, 12, 14, false);
     });
   }
-  return analyzeUsage({ resources: hosts, groups, bookings }, days, latest, range, groupId, resourceId, undefined,
+  return analyzeUsage({ resources: hosts, groups, bookings, settings: state.settings }, days, latest, range, groupId, resourceId, undefined,
     scope ? { scope, routineBookingIds } : undefined);
 }
 
@@ -216,7 +217,7 @@ function UsageSection({ title, scope, controls, exampleState, machineIps, exclud
   const [machine, setMachine] = useState("");
   const [result, setResult] = useState<{ rangeKey: string; group: string; machine: string; data: NpuAnalysis }>();
   const [failure, setFailure] = useState<{ requestKey: string; message: string }>();
-  const rangeKey = JSON.stringify([start, end, scope, refresh]);
+  const rangeKey = JSON.stringify([start, end, scope, refresh, [...excludedMachineIds].sort()]);
   const requestKey = JSON.stringify([rangeKey, group, machine]);
   // Keep the ranking mounted when only the selected group or machine changes.
   const current = result?.rangeKey === rangeKey ? result : undefined;
@@ -323,7 +324,7 @@ export default function NpuUsage({ state, demo }: { state: State; demo: boolean 
   const tabId = useId();
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const machineIps = new Map(state.resources.map(({ id, ip }) => [id, ip]));
-  const excludedMachineIds = new Set(state.resources.filter(isBlueRack04).map(resource => resource.id));
+  const excludedMachineIds = excludedResourceIds(state);
   const props = { start, end, metric, descending, refresh, machineIps, excludedMachineIds, exampleState: demo ? state : null };
 
   return <div className="npu-usage">

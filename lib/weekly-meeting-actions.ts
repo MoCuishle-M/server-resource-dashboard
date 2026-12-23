@@ -1,5 +1,6 @@
 import type { Action, Actor, GreenMachine, MeetingPool, State, WeeklyPlan, WeeklySectionName, WorkspaceDemand, WorkspaceSection } from "./types";
 import { intakePoolOf } from "./weekly-intake";
+import { normalizeRackId, rackEnabled } from "./resource-policy";
 import { calendarRange } from "./schedule";
 import { blueA5, chinaStamp } from "./weekly-workspace";
 import {
@@ -16,6 +17,7 @@ import {
   meetingStage,
   priorRoutine,
   rackOf,
+  physicalRackKey,
   taskTags,
 } from "./weekly-meeting";
 import { publishMulti, publishRoutine } from "./weekly-publication";
@@ -52,15 +54,15 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
   function config() {
     const resourceIds = list(a.resourceIds, "机器清单"),
       groups = list(a.groups, "参与组"),
-      reservedRacks = list(a.reservedRacks, "常占柜");
-    const pool = s.resources.filter((r) => resourceIds.includes(r.id) && blueA5(r));
+      reservedRacks = [...new Set(list(a.reservedRacks, "常占柜").map(rack => normalizeRackId(rack)))];
+    const pool = s.resources.filter((r) => resourceIds.includes(r.id) && blueA5(r) && rackEnabled(r, s.settings));
     const green: GreenMachine[] = [];
     if (a.green !== undefined) {
       if (!Array.isArray(a.green) || a.green.length > 500) fail("绿区机器清单无效");
       for (const entry of a.green) {
         const resource = s.resources.find(r => r.id === entry?.resourceId);
         const poolId = resource && intakePoolOf(resource);
-        if (!resource || !poolId || poolId === "blue-a5" || resource.status !== "available" ||
+        if (!resource || !rackEnabled(resource, s.settings) || !poolId || poolId === "blue-a5" || resource.status !== "available" ||
             green.some(m => m.resourceId === resource.id) || poolId !== entry.poolId)
           fail("请选择可用且不重复的绿区 A3 机器");
         if (!Number.isInteger(entry.cards) || entry.cards < 1 || entry.cards > 128) fail("可用卡数应为1至128的整数");
@@ -70,11 +72,12 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     if (
       (!resourceIds.length && !green.length) ||
       pool.length !== resourceIds.length ||
-      reservedRacks.some((rack) => !pool.some((r) => rackOf(r) === rack))
+      reservedRacks.some((rack) => !pool.some((r) => physicalRackKey(r) === rack || rackOf(r) === rack))
     )
       fail("请选择有效的蓝区 A5 裸机和常占柜");
     if (!groups.length || groups.some((id) => !meetingGroups(s).some((g) => g.id === id))) fail("请选择参与组");
-    return { resourceIds, groups, reservedRacks, green };
+    const reservedKeys = [...new Set(pool.filter(r => reservedRacks.some(key => key === physicalRackKey(r) || key === rackOf(r))).map(physicalRackKey))];
+    return { resourceIds, groups, reservedRacks: reservedKeys, green };
   }
   if (a.type === "weekly.meeting.create" || a.type === "weekly.meeting.start") {
     manage();

@@ -39,7 +39,7 @@ test("selected-group ordinary access covers the range and accounts for other gro
   assert.deepEqual(result.map(s => [s.startAt, s.endAt, s.available]), [
     [at(0), at(1), false], [at(1), at(4), true], [at(4), at(6), false], [at(6), at(11), true], [at(11), at(12), false],
   ]);
-  assert.equal(result[2].reason, "多机任务占用");
+  assert.equal(result[2].reason, "独占任务占用");
   assert(Math.abs(result.reduce((sum, s) => sum + s.width, 0) - 100) < 1e-9);
   assert.equal(result[0].left, 0);
   assert.deepEqual(layoutGroupAvailability({ ...resource, sharingMode: "exclusive" }, [normal, high], "g1", range),

@@ -83,7 +83,8 @@ test("registered replacements are pending, and hidden or deleted hosts count onl
   const deleted: Resource = { ...resource, id: "deleted", name: "柜04-CPU2", deleted: true };
   const pending: Resource = { ...resource, id: "pending", name: "柜09-CPU1" };
   const green: Resource = { ...resource, id: "green", zone: "green" };
-  const state = { resources: [resource, retired, deleted, pending, green], groups, bookings: [] };
+  const state = { resources: [resource, retired, deleted, pending, green], groups, bookings: [],
+    settings: { announcement:"", authorSignature:"", excludedRacks: [] } };
   const latest = [resource, retired, deleted].map(host => ({
     resourceId: host.id, expected: 8, snapshot: { at: now, cards: [] },
   }));
@@ -103,6 +104,43 @@ test("registered replacements are pending, and hidden or deleted hosts count onl
     assert.equal(old?.expected, 1440 * 8);
     assert.equal(old?.snapshot, null);
   }
+});
+
+test("rack filters apply before usage aggregation and leave the samples intact", () => {
+  const hosts = [{...resource,rack:"13柜"}, {...resource,id:"r2",rack:"计算柜14"}, {...resource,id:"r3",rack:"13"}];
+  const days: NpuDay[] = hosts.slice(0,2).map(r => ({resourceId:r.id,day,expected:8,samples:{540:[8,4,8,240]}}));
+  const bookings = hosts.slice(0,2).map(r => ({...booking(r.id,"a",540,541),resourceId:r.id}));
+  const run = (excludedBlueRacks: number[], scope?: "exclusive"|"shared-workday"|"shared-all") =>
+    analyzeUsage({resources:hosts,bookings,groups,settings:{announcement:"",authorSignature:"",excludedRacks:excludedBlueRacks.map(n => "blue:A5:"+n)}},
+      days,[],usageRange(day,day,now),"a",resource.id,undefined,
+      scope && {scope,routineBookingIds:new Set(scope === "exclusive" ? [] : bookings.map(b=>b.id))});
+  for (const scope of [undefined,"exclusive","shared-workday","shared-all"] as const) {
+    const data = run([13],scope);
+    assert.deepEqual(data.machines.map(r=>r.id),["r2"]);
+    assert.deepEqual(data.pendingMachines,[]);
+    assert.deepEqual(data.machineTrend,[]);
+    assert.deepEqual(data.groupHeatmap.map(r=>r.id),["r2"]);
+    assert.equal(data.fleet.observed,8);
+    assert.equal(data.groups[0].observed,8);
+    assert.equal(run([],scope).fleet.observed,16);
+  }
+});
+
+test("new cabinets 13 through 16 participate in utilization and group aggregates", () => {
+  const hosts = [13, 14, 15, 16].map(rack => ({ ...resource, id: "r" + rack, rack: "计算柜" + rack }));
+  const days: NpuDay[] = hosts.map(r => ({ resourceId: r.id, day, expected: 8, samples: { 540: [8, 4, 8, 240] } }));
+  const bookings = hosts.map(r => ({ ...booking(r.id, "a", 540, 541), resourceId: r.id }));
+  const run = (excludedRacks: string[]) => analyzeUsage({
+    resources: hosts, bookings, groups, settings: { announcement: "", authorSignature: "", excludedRacks },
+  }, days, [], usageRange(day, day, now));
+  const enabled = run([]);
+  assert.deepEqual(enabled.machines.map(r => r.id).sort(), hosts.map(r => r.id));
+  assert.equal(enabled.fleet.observed, 32);
+  assert.equal(enabled.groups[0].observed, 32);
+  const limited = run(["blue:A5:16"]);
+  assert.deepEqual(limited.machines.map(r => r.id).sort(), ["r13", "r14", "r15"]);
+  assert.equal(limited.fleet.observed, 24);
+  assert.equal(limited.groups[0].observed, 24);
 });
 
 test("the machine ranking excludes blue rack 04 labels, including older records without a rack field", () => {

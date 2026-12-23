@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
 import { Miniflare } from "miniflare";
-import { emptyState, serializePublic } from "../lib/domain";
-import { liveHistory, liveView, readFleetSnapshots, readLive } from "../lib/npu-live";
-import { loadCurrentUseState } from "../lib/repository";
+import { emptyState, mutate, serializePublic } from "../lib/domain";
+import { liveHistory, liveLocation, liveView, readFleetSnapshots, readLive } from "../lib/npu-live";
+import { loadCurrentUseState, loadState, saveState } from "../lib/repository";
 import { layoutGroupAvailability } from "../lib/schedule";
-import type { Actor, Booking, Resource, UsageRequest } from "../lib/types";
+import { inventoryRacks, rackInfo, rackEnabled } from "../lib/resource-policy";
+import type { Actor, Booking, Resource, State, UsageRequest } from "../lib/types";
 
 const base = Date.parse("2026-11-26T00:00:00+08:00");
 const at = (minute: number) => base + minute*60_000;
@@ -20,6 +21,7 @@ const makeResource = (id: string, hidden = false): Resource => ({
 });
 const booking = (id: string, resourceId: string, from: number, until: number, groupId="g1", priority: Booking["priority"]="normal"): Booking => ({
   id, requestId:id, resourceId, startAt:iso(from), endAt:iso(until), groupId, priority, status:"scheduled",
+  weeklyUse: priority === "normal" ? "regular" : "multi",
   purpose:"", parentId:"", createdAt:iso(0), updatedAt:iso(0),
 });
 const request = (id: string, weeklySection?: "day"|"multi", sourceRequestId?: string) =>
@@ -29,17 +31,97 @@ const now = at(1200);
 const state = {...emptyState(), groups, resources:[makeResource("r1"),makeResource("r2"),makeResource("r3",true),makeResource("r4")],
   requests:[request("source","multi"),request("same-group-handoff",undefined,"source")],
   bookings:[
-    booking("daily","r1",960,1380), booking("same-group-handoff","r1",1260,1380),
+    booking("daily","r1",960,1380), {...booking("same-group-handoff","r1",1260,1380), weeklyUse: undefined},
     booking("other-group","r2",960,1380,"g2"), booking("hidden","r3",960,1380),
     booking("already-dedicated","r4",1100,1260,"g1","high"), booking("daily-4","r4",950,1400),
   ],
 };
 
-test("ordinary availability stops at a same-group multi-node handoff and excludes currently dedicated machines", () =>{
+test("dynamic rack visibility includes new inventory but preserves reservations and role restrictions", () => {
+  const admin: Actor = {...actor, role:"admin"};
+  const resources = [1,2,9,11,12,13,14,15,16].flatMap(rack =>
+    Array.from({length:8}, (_, i) => ({...makeResource("r"+rack+"-"+i), rack:"计算柜"+String(rack).padStart(2,"0")})));
+  const s = {...emptyState(), groups, resources, bookings:[
+    booking("shared","r12-3",900,1400), booking("extra","r13-7",900,1400),
+    booking("base","r16-6",900,1400), booking("other","r16-6",1000,1300,"g2","high"),
+  ]};
+  const count = (data: State) => data.resources.filter(r => liveLocation(r, data.settings, visitor)).length;
+  const ids = (data: State) => liveView(data,visitor,"g1",now,1,[],[]).machines.map(m => m.id);
+  assert.equal(count(s), 72);
+  assert.deepEqual(ids(s), ["r12-3","r13-7"]);
+  const action = {type:"site.racks", changes:[{key:"blue:A5:13", visible:false}]};
+  for (const user of [visitor,actor,{...actor,role:"member" as const}])
+    assert.throws(() => mutate(s,user,action), {status:403});
+  for (const changes of [[null], [{key:"blue:A5:13", visible:"false"}], [{key:"blue:A5:99",visible:true}], [...action.changes,...action.changes]])
+    assert.throws(() => mutate(s,admin,{...action,changes}), {status:400});
+  const saved = mutate(s,admin,action);
+  assert.equal(count(saved),64);
+  assert.deepEqual(ids(saved),["r12-3"]);
+  assert.deepEqual(saved.bookings,s.bookings);
+  assert.deepEqual(saved.resources,s.resources);
+  const next = mutate(saved,admin,{type:"site.settings",announcement:"test"});
+  next.resources.push({...makeResource("r17"), rack:"17柜"});
+  assert.equal(count(serializePublic(next, visitor, iso(1200), true)),65);
+  assert.equal(count(mutate(next,admin,{type:"site.racks", changes:[{key:"blue:A5:13",visible:true}]})),73);
+  const retired = {...makeResource("r04"),rack:"计算柜04"};
+  assert.equal(liveLocation(retired,s.settings,admin),null);
+  assert.equal(liveLocation(retired,{...s.settings,excludedRacks:[]},visitor)?.rackKey,rackInfo(retired)?.key);
+  for (const override of [{hidden:true},{deleted:true},{ip:""}])
+    assert.equal(liveLocation({...resources[0], ...override},s.settings,admin),null);
+});
+
+test("area scope isolates identical labels and keeps inactive racks manageable without unhiding machines", () => {
+  const admin: Actor = {...actor,role:"admin"};
+  const blue = {...makeResource("r1"),rack:"计算柜04"};
+  const green = {...makeResource("r2"),zone:"green" as const,family:"A3" as const,rack:"04"};
+  const hidden = {...makeResource("r3",true),rack:"计算柜03"};
+  const retired = {...makeResource("r4"),deleted:true,rack:"计算柜07"};
+  const s = {...emptyState(),resources:[blue,green,hidden,retired],groups,
+    bookings:[booking("g","r2",900,1400),booking("b","r1",900,1400)]};
+  const inventory = inventoryRacks(s.resources);
+  assert.equal(inventory.get(rackInfo(hidden)!.key)?.hidden,1);
+  assert.equal(inventory.get(rackInfo(retired)!.key)?.count,0);
+  const ids = (state:State) => liveView(state,actor,"g1",now,1,[],[]).machines.map(m=>m.id);
+  assert.deepEqual(ids(s),["r2"]);
+  const updated = mutate(s,admin,{type:"site.racks",changes:[
+    {key:"blue:A5:04",visible:true},{key:"green:A3:04",visible:false},{key:"blue:A5:03",visible:true}]});
+  assert.deepEqual(ids(updated),["r1"]);
+  assert.deepEqual(serializePublic(updated,visitor,iso(1200),true).resources.map(r=>r.id),["r1","r2","r4"]);
+  assert.deepEqual(updated.resources,s.resources);
+});
+
+test("same-number cabinets in separate rooms can be enabled independently", () => {
+  const admin: Actor = {...actor,role:"admin"};
+  const first = {...makeResource("r1"),family:"A5" as const,location:"乌兰",rack:"计算柜13"};
+  const second = {...makeResource("r2"),family:"A5" as const,location:"另一机房",rack:"A13"};
+  const alias = {...makeResource("r3"),family:"A5" as const,location:" 乌兰 ",rack:"13柜"};
+  const s: State = {...emptyState(),resources:[first,second,alias],groups,
+    bookings:[booking("one","r1",900,1400),booking("two","r2",900,1400),booking("three","r3",900,1400)]};
+  const key = rackInfo(first)!.key;
+  assert.equal(inventoryRacks(s.resources).size,2);
+  assert.equal(key,rackInfo(alias)!.key);
+  assert.notEqual(key,rackInfo(second)!.key);
+  assert.equal(rackInfo(first)!.area,"蓝区 A5 · 乌兰");
+  assert.throws(() => mutate(s,admin,{type:"site.racks",changes:[{key:"blue:A5:13",visible:false}]}),{status:400});
+  const off = mutate(s,admin,{type:"site.racks",changes:[{key,visible:false}]});
+  const ids = (state:State) => liveView(state,visitor,"g1",now,1,[],[]).machines.map(m=>m.id);
+  assert.deepEqual(ids(off),["r2"]);
+  const publicState = serializePublic(off,visitor,iso(1200),true);
+  assert.deepEqual(publicState.resources.filter(r=>rackEnabled(r,publicState.settings)).map(r=>r.id),["r2"]);
+  assert.deepEqual(off.bookings,s.bookings);
+  // Existing broad exclusions remain effective, but a new choice can enable just one room.
+  const old = {...s,settings:{...s.settings,excludedRacks:["blue:A5:13"]}};
+  assert.deepEqual(ids(old),[]);
+  const on = mutate(old,admin,{type:"site.racks",changes:[{key,visible:true}]});
+  assert.deepEqual(ids(on).sort(),["r1","r3"]);
+});
+
+test("current use includes dedicated tasks, with a separate availability window at handoff", () =>{
   const data=liveView(state,actor,"g1",now,1,[],[]);
-  assert.deepEqual(data.machines.map(x=>[x.id,x.until,x.status]),[["r1",at(1260),"uncertain"]]);
+  assert.deepEqual(data.machines.map(x=>[x.id,x.until,x.status]),[["r1",at(1260),"uncertain"],["r4",at(1260),"uncertain"]]);
   assert.equal(data.machines[0].idle,null);
-  assert.deepEqual(liveView(state,actor,"g1",at(1260),1,[],[]).machines.map(x=>x.id),["r4"]);
+  assert.equal(data.machines[1].exclusive,true);
+  assert.deepEqual(liveView(state,actor,"g1",at(1260),1,[],[]).machines.map(x=>[x.id,x.exclusive]),[["r1",true],["r4",false]]);
 });
 
 test("the visible timeline uses the same handoff even when the multi-node source request is private", () => {
@@ -51,18 +133,18 @@ test("the visible timeline uses the same handoff even when the multi-node source
   const timeline = layoutGroupAvailability(visible.resources[0], visible.bookings, "g1",
     {startAt: iso(1200), endAt: iso(1380)});
   assert.deepEqual(timeline.map(row => [row.endAt, row.available, row.reason]),
-    [[iso(1260), true, ""], [iso(1380), false, "多机任务占用"]]);
+    [[iso(1260), true, ""], [iso(1380), false, "独占任务占用"]]);
   assert.equal(liveView(mixed, actor, "g1", now, 1, [], []).machines[0].until, Date.parse(timeline[0].endAt));
 });
 
 test("visitors and signed-in users can read the selected group without exposing hidden servers", async () =>{
   const db = {prepare(){throw Error("telemetry must not be queried");}} as unknown as D1Database;
   const member: Actor = {...actor,role:"member",groupId:""};
-  assert.deepEqual(liveView(state, visitor, "g1", now, 1, [], []).machines.map(row => row.id), ["r1"]);
+  assert.deepEqual(liveView(state, visitor, "g1", now, 1, [], []).machines.map(row => row.id), ["r1","r4"]);
   assert.deepEqual(liveView(state, visitor, "g2", now, 1, [], []).machines.map(row => row.id), ["r2"]);
   assert.deepEqual(liveView(state, member, "g2", now, 1, [], []).machines.map(row => row.id), ["r2"]);
   assert.deepEqual(liveView(state, actor, "g2", now, 1, [], []).machines.map(row => row.id), ["r2"]);
-  assert.deepEqual(liveView(state, member, "g1", now, 1, [], []).machines.map(row => row.id), ["r1"]);
+  assert.deepEqual(liveView(state, member, "g1", now, 1, [], []).machines.map(row => row.id), ["r1","r4"]);
   await assert.rejects(readLive(db,state,visitor,new URL("https://example.test/api/npu-live"),now),{status:400});
   await assert.rejects(readLive(db,state,member,new URL("https://example.test/api/npu-live"),now),{status:400});
   const url = new URL("https://example.test/api/npu-live?group=all");
@@ -80,7 +162,7 @@ test("admin overall view counts a shared machine and overlapping observations on
   }}] satisfies Parameters<typeof liveView>[5];
   const data = liveView(sharedState,admin,"",now,1,days,[]);
   assert.equal(data.group,"all");
-  assert.deepEqual(data.machines.map(row=>row.id),["r1","r2","r3"]);
+  assert.deepEqual(data.machines.map(row=>row.id),["r1","r2","r3","r4"]);
   const first = data.machines[0];
   assert.deepEqual(first.groupNames,["g1","g2"]);
   assert.equal(first.shared,true);
@@ -139,7 +221,7 @@ test("live D1 query preserves inherited task sections while omitting unrelated h
     const url = new URL("https://example.test/api/npu-live?group=g1");
     for (const user of [visitor, {...visitor, role:"member" as const}]) {
       const response = await readLive(db, liveState, user, url, now);
-      assert.deepEqual(response.machines.map(row => [row.id, row.until, row.idle]), [["r1", at(1260), 1]]);
+      assert.deepEqual(response.machines.map(row => [row.id, row.until, row.idle]), [["r1", at(1260), 1],["r4", at(1260), null]]);
       for (const field of ["mean", "values", "gaps"]) assert(!(field in response.machines[0]));
     }
     for (const user of [actor, {...actor, role:"admin" as const}]) {
@@ -150,6 +232,13 @@ test("live D1 query preserves inherited task sections while omitting unrelated h
     assert.deepEqual(await readFleetSnapshots(db, liveState, visitor), [
       {id:"r1", snapshot:{at:now, expected:1, cards:[{state:"idle"}]}},
     ]);
+    const original = await loadState(db);
+    const updated = mutate(original, {...actor,role:"admin"}, {type:"site.racks",changes:[{key:"blue:A5:09",visible:false}]});
+    await saveState(db,original,updated);
+    const filtered = await loadCurrentUseState(db,null,null,iso(900));
+    assert.deepEqual(filtered.settings.excludedRacks, (await loadState(db)).settings.excludedRacks);
+    assert.deepEqual(await readFleetSnapshots(db,filtered,visitor), []);
+    assert.deepEqual((await readLive(db,filtered,actor,url,now)).machines, []);
   } finally {
     await mf.dispose();
   }

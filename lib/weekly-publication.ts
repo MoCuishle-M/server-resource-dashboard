@@ -1,8 +1,9 @@
 import type { Actor, State, UsageRequest, WeeklyPlan, WeeklyServerRow, WorkspaceDemand } from "./types";
 import type { TimelineRange } from "./schedule";
 import { overlaps, routineRanges, subtractRanges, workspaceRange } from "./weekly-workspace";
+import { isRoutineBooking } from "./priority";
 import { overlappingTimeBlocks } from "./resource-time-blocks";
-import { isReserved, meetingMulti, meetingPools, meetingRoutine, routineIntervals } from "./weekly-meeting";
+import { meetingMulti, meetingPools, meetingRoutine, routineIntervals } from "./weekly-meeting";
 
 type Fail = (msg: string, status?: number) => never;
 
@@ -48,6 +49,7 @@ function add(
       startAt,
       endAt,
       priority: original?.priority ?? entry.priority,
+      weeklyUse: entry.weeklySection === "day" ? "regular" : "multi",
       ...(sharedRoutine ? { sharedRoutine: true } : {}),
       status: "scheduled",
       parentId: "",
@@ -107,21 +109,11 @@ export function publishRoutine(s: State, p: WeeklyPlan, actor: Actor, now: strin
   };
 }
 
-// Only subtract the new window from normal routine bookings. Never recreate the rest of the week.
-function pauseRoutine(s: State, p: WeeklyPlan, id: string, slot: TimelineRange, now: string, fail: Fail) {
-  const affected = s.bookings.filter((b) => b.resourceId === id && b.status === "scheduled" && overlaps(b, slot));
-  for (const b of affected) {
-    const q = s.requests.find((x) => x.id === b.requestId);
-    if (!q || q.weeklyPlanId !== p.id || q.weeklySection !== "day" || b.priority !== "normal" || q.pendingExtension)
-      fail("目标时段已有排期，请刷新后核对", 409);
-    const [first, ...tails] = subtractRanges(b, [slot]);
-    if (first) Object.assign(b, first);
-    else b.status = "cancelled";
-    b.updatedAt = now;
-    for (const t of tails) s.bookings.push({ ...b, ...t, id: crypto.randomUUID(), parentId: b.id, createdAt: now });
-    if (!s.bookings.some((x) => x.requestId === b.requestId && x.status === "scheduled" && x.endAt > now))
-      q.status = "cancelled";
-  }
+// The routine assignment remains intact; only other exclusive tasks block publication.
+function validateMultiWindow(s: State, id: string, slot: TimelineRange, fail: Fail) {
+  if (s.bookings.some(b => b.resourceId === id && b.status === "scheduled" &&
+      overlaps(b, slot) && !isRoutineBooking(b)))
+    fail("目标时段已有独占任务，请刷新后核对", 409);
 }
 
 // Only undo the part of a published multi slot that was actually released.
@@ -174,7 +166,7 @@ export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string,
     for (const slot of snapshot.slots.filter((t) => d.slotIds.includes(t.id))) {
       snapshot.allocations.push({ demandId: d.id, slotId: slot.id, resourceIds: ids.slice(), locked: true });
       for (const id of ids) {
-        if (!d.poolId || d.poolId === "blue-a5") pauseRoutine(s, p, id, slot, now, fail);
+        validateMultiWindow(s, id, slot, fail);
         add(
           s,
           p,
@@ -183,7 +175,7 @@ export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string,
           {
             groupId: d.groupId,
             purpose: d.title,
-            priority: d.high ? "high" : "normal",
+            priority: "high",
             weeklySection: "multi",
             weeklyDemandId: d.id,
           },
@@ -246,14 +238,4 @@ export function reflectReassignment(s: State, q: UsageRequest, oldGroup: string)
   snap.demands.push(segment);
   snap.allocations.push({ ...allocation, demandId: segment.id, resourceIds: ids });
   multi.allocations = structuredClone(snap.allocations);
-}
-
-export function protectedRange(s: State, id: string, range: TimelineRange) {
-  const r = s.resources.find((x) => x.id === id);
-  return (
-    !!r &&
-    s.weeklyPlans.some(
-      (p) => p.v2?.meeting && p.resourceIds?.includes(id) && isReserved(p, r) && overlaps(range, workspaceRange(p)),
-    )
-  );
 }

@@ -1,5 +1,5 @@
 import type { Booking, Resource, ResourceTimeBlock, UsageRequest, WeeklyPlan } from "./types";
-import { displayBookings, priorityRank } from "./priority";
+import { bookingClassifier, displayBookings, isExclusiveBooking, priorityRank } from "./priority";
 import { resourceStatusLabels } from "./resource-policy";
 import { timeBlockTitle } from "./resource-time-blocks";
 
@@ -72,21 +72,13 @@ export function layoutTimeBlocks(blocks: ResourceTimeBlock[], range: TimelineRan
   return layoutRanges(blocks.filter(b => b.status === "active").map(b => ({ ...b, startAt: b.displayStartAt ?? b.startAt })), range);
 }
 
-export const isDedicatedBooking = (booking: Booking) => booking.priority !== "normal" || booking.dedicated === true;
+export const isDedicatedBooking = isExclusiveBooking;
 
 export function dedicatedBooking(requests: UsageRequest[]) {
-  const byId = new Map(requests.map(request => [request.id, request]));
+  const classify = bookingClassifier(requests);
   return (booking: Booking) => {
-    if (isDedicatedBooking(booking)) return true;
-    let id: string | undefined = booking.requestId;
-    const seen = new Set<string>();
-    while (id && !seen.has(id)) {
-      seen.add(id);
-      const request = byId.get(id);
-      if (request?.weeklySection) return request.weeklySection === "multi";
-      id = request?.sourceRequestId;
-    }
-    return false;
+    const classified = classify(booking);
+    return isExclusiveBooking(classified) || classified.weeklyUse !== "regular";
   };
 }
 
@@ -110,8 +102,8 @@ export function layoutGroupAvailability(resource: Resource, bookings: Booking[],
     const activeBlocks = blocks.filter(b => Date.parse(b.startAt) <= from && Date.parse(b.endAt) > from);
     const reason = resource.status !== "available" ? resourceStatusLabels[resource.status]
       : activeBlocks.length ? [...new Set(activeBlocks.map(timeBlockTitle))].join("、")
-        : active.some(isDedicated) ? "多机任务占用"
-          : !active.some(b => !isDedicated(b) && b.groupId === groupId) ? "无该组普通时段安排" : "";
+        : active.some(isDedicated) ? "独占任务占用"
+          : !active.some(b => !isDedicated(b) && b.groupId === groupId) ? "无该组常态分配" : "";
     const previous = segments.at(-1);
     if (previous && previous.reason === reason) {
       previous.endAt = new Date(to).toISOString();

@@ -5,10 +5,12 @@ import type { MeetingPool, PublicState, WeeklyPlan, WeeklySectionName, WeeklySlo
 import { weeklyPools } from "@/lib/weekly-excel-plan";
 import { calendarRange, shiftDate } from "@/lib/schedule";
 import { chinaStamp } from "@/lib/weekly-workspace";
+import { excludedResourceIds, legacyPlanningResources } from "@/lib/resource-policy";
 import {
   canStartMeeting,
   consecutive,
   duration,
+  enabledReservedRacks,
   isCoordinatingWeek,
   meetingBounds,
   meetingMulti,
@@ -17,6 +19,8 @@ import {
   meetingStage,
   machineLabel,
   rackOf,
+  physicalRackKey,
+  meetingRackLabel,
   shiftSlots,
 } from "@/lib/weekly-meeting";
 import {
@@ -80,6 +84,7 @@ export default function WeeklyMeeting(props: Props) {
     [setup, setSetup] = useState<{ week: string; plan?: WeeklyPlan }>(),
     [dirty, setDirty] = useState(false);
   const plan = plans.find((p) => p.weekStart === week) ?? preferred;
+  const legacy = plan && !plan.v2?.meeting ? { ...s, resources: legacyPlanningResources(s) } : s;
   const blank = plan && canStartMeeting(s, plan, s.now);
   const range = blank ? meetingBounds(plan.weekStart) : plan?.v2 && { startAt: plan.v2.startAt, endAt: plan.endAt! };
   let next = upcoming;
@@ -160,10 +165,10 @@ export default function WeeklyMeeting(props: Props) {
             ) : "等待管理员开放本周需求收集。"}
           </section>
         ) : plan.v3?.workflow === "intake" ? (
-          <WeeklyIntake key={plan.id} s={s} p={plan} busy={busy} run={run} onDirty={setDirty} openSchedule={props.openSchedule} />
+          <WeeklyIntake key={plan.id} s={legacy} p={plan} busy={busy} run={run} onDirty={setDirty} openSchedule={props.openSchedule} />
         ) : plan.v3 ? (
           <div className="weekly-workspace weekly-excel">
-            <WeeklyExcelPlan key={plan.id} s={s} p={plan} busy={busy} run={run} onDirty={setDirty} />
+            <WeeklyExcelPlan key={plan.id} s={legacy} p={plan} busy={busy} run={run} onDirty={setDirty} />
           </div>
         ) : plan.v2?.meeting ? (
           <Meeting
@@ -174,7 +179,7 @@ export default function WeeklyMeeting(props: Props) {
             configure={() => setSetup({ week: plan.weekStart, plan })}
           />
         ) : (
-          <Existing key={plan.id} {...props} onDirty={setDirty} plan={plan} />
+          <Existing key={plan.id} {...props} state={legacy} onDirty={setDirty} plan={plan} />
         )
       ) : (
         <div className="panel wm-empty">
@@ -473,14 +478,16 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const dayBookings = new Set(
     s.requests.filter((q) => q.weeklyPlanId === p.id && q.weeklySection === "day").map((q) => q.id),
   );
+  const excluded = excludedResourceIds(s);
   const publishedDay = s.bookings.filter(
-    (b) => dayBookings.has(b.requestId) && b.status === "scheduled" && (ended || b.endAt > s.now),
+    (b) => !excluded.has(b.resourceId) && dayBookings.has(b.requestId) && b.status === "scheduled" && (ended || b.endAt > s.now),
   );
   const dayIds = (g: (typeof day.groups)[number]) =>
     sec.published
       ? [...new Set(publishedDay.filter((b) => b.groupId === g.groupId).map((b) => b.resourceId))]
       : [...g.reserved, ...g.assigned];
-  const isProtected = (id: string) => s.resources.some((r) => r.id === id && w.meeting!.reservedRacks.includes(rackOf(r)));
+  const reservedRacks = enabledReservedRacks(s, p);
+  const isProtected = (id: string) => s.resources.some((r) => r.id === id && reservedRacks.includes(physicalRackKey(r)));
   const dayLabels = (ids: string[], groupId: string) => ids.map((id) => {
     const peers = sec.published
       ? [...new Set(publishedDay.filter((b) => b.resourceId === id && b.groupId !== groupId &&
@@ -490,7 +497,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     return resourceNames(s, [id]) + (peers.length ? "（与" + peers.map((x) => groupName(s, x)).join("、") + "共用）" : "");
   }).join("、");
   const reservedCount = (p.resourceIds ?? []).filter(isProtected).length;
-  const rackLabel = reservedSummary(w.meeting!.reservedRacks, reservedCount);
+  const rackLabel = reservedSummary(reservedRacks.map(id => meetingRackLabel(id, s.resources)), reservedCount);
   const board = multi
     ? result.slots.map((row) => {
         const published = result.demands.filter(
@@ -645,7 +652,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                         </>
                       ) : (
                         <span className="wm-error">
-                          {d.publishedAt ? "已释放" : times[0]?.startAt < s.now ? "时段已开始" : "待协调"}
+                          {d.publishedAt ? (result.outsideScope.has(d.id) ? "机柜未启用" : "已释放") : times[0]?.startAt < s.now ? "时段已开始" : "待协调"}
                         </span>
                       )}
                     </small>
@@ -1092,7 +1099,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                               }}
                             />
                           ) : (
-                            g.count
+                            sec.published ? assigned.length : g.count
                           )}
                         </td>
                         <td>{resourceNames(s, reserved) || "—"}</td>
@@ -1258,11 +1265,11 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                   </>}
                 </div>
                 {edit.manual && !choices.length && <small>所选时段没有可选机器</small>}
-                {[...new Set(choices.map(rackOf))].map(rack => (
+                {[...new Set(choices.map(physicalRackKey))].map(rack => (
                   <div key={rack} className="wm-pick-rack">
-                    <strong>{/^\d+$/.test(rack) ? rack + "柜" : rack}</strong>
+                    <strong>{meetingRackLabel(rack, choices)}</strong>
                     <div className="wm-pick-grid">
-                      {choices.filter(r => rackOf(r) === rack).map(r => (
+                      {choices.filter(r => physicalRackKey(r) === rack).map(r => (
                         <button key={r.id} type="button" title={machineLabel(r)} aria-pressed={picked.includes(r.id)}
                           onClick={() => setEdit({ ...edit, manual: picked.includes(r.id) ? picked.filter(id => id !== r.id) : [...picked, r.id] })}>
                           <span>{machineLabel(r)}</span><small>{result.capacityOf([r.id])} 卡</small>

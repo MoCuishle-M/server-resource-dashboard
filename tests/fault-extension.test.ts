@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { legacyPendingRequest } from "./legacy-request";
 import { activeBookings, emptyState, mutate } from "../lib/domain";
 import { importRows } from "../lib/csv";
 import { resourceSearch } from "../lib/resource-search";
@@ -7,7 +8,7 @@ import type { Actor, State } from "../lib/types";
 const now = "2026-10-22T00:00:00.000Z", startAt = "2026-10-22T01:00:00.000Z", endAt = "2026-10-22T04:00:00.000Z", extended = "2026-10-22T06:00:00.000Z";
 const admin: Actor = { userId: "admin", role: "admin", displayName: "管理员", email: "a@example.test", groupId: "g1", employeeId: "" };
 const contact: Actor = { ...admin, role: "contact", userId: "contact", displayName: "接口人" };
-const act = (s: State, action: Record<string, unknown>, who = admin, at = now) => mutate(s, who, action as never, at);
+const act = (s: State, action: Record<string, unknown>, who = admin, at = now) => action.type === "request.create" ? legacyPendingRequest(s, who, action as never, at) : mutate(s, who, action as never, at);
 function setup(shared = false) {
   let s = emptyState();
   for (let i = 1; i <= 2; i++) s = act(s, { type: "resource.save", resource: {

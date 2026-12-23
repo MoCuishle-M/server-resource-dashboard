@@ -68,13 +68,15 @@ export function demoState(largeFleet = false): PublicState {
       updatedAt: at,
     });
   if (largeFleet) {
+    // The large fleet represents extensions in the same room as the original machines.
+    for (const resource of s.resources) resource.location = "北京";
     const sample = s.resources[12];
     let address = 40;
     for (const rack of ["01", "02", "03", "09", "11", "12"]) {
       for (let slot = rack === "02" ? 5 : 1; slot <= 8; slot++) {
         const status = slot === 8 ? "maintenance" : "available";
         s.resources.push({...sample, id: `demo-fleet-${rack}-${slot}`, ip: `192.0.2.${address++}`,
-          name: `Atlas-950 · 柜 ${rack} · 节点 ${slot}`, rack, location: `北京 · ${rack} 号机柜`, status});
+          name: `Atlas-950 · 柜 ${rack} · 节点 ${slot}`, rack, location: "北京", status});
       }
     }
   }

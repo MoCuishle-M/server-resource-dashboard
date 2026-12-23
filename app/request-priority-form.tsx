@@ -12,7 +12,9 @@ export default function RequestPriorityForm({ request, bookings, resources, grou
 }) {
   const eligible = resources.filter(r => !r.deleted && request.resourceIds.includes(r.id) && bookings.some(b => b.requestId === request.id && b.resourceId === r.id && b.status === "scheduled" && b.endAt > clock));
   const [ids, setIds] = useState(initialResourceId ? [initialResourceId] : eligible.map(r => r.id));
-  const [priority, setPriority] = useState<Priority>(request.priority);
+  const exclusive = request.exclusiveUse || request.weeklySection === "multi" || !request.weeklyPlanId;
+  const options: Priority[] = exclusive ? ["high", "urgent"] : ["normal", "high", "urgent"];
+  const [priority, setPriority] = useState<Priority>(exclusive && request.priority === "normal" ? "high" : request.priority);
   const [note, setNote] = useState("");
   const [confirm, setConfirm] = useState(false);
   const chosen = eligible.filter(r => ids.includes(r.id));
@@ -23,7 +25,7 @@ export default function RequestPriorityForm({ request, bookings, resources, grou
   if (request.status === "pending") return <form className="assignment-form" onSubmit={async e => { e.preventDefault(); await onConfirm({ resourceIds: request.resourceIds, priority, note: note.trim(), confirm }); }}>
     <p className="notice">本次调整整个申请的优先级，申请仍待审批；批准时会按新优先级校验冲突并安排资源。</p>
     <section className="assignment-selected"><strong>{groupName(request)}</strong><p>当前：{priorityLabel[request.priority]} · {request.resourceIds.length} 台服务器</p></section>
-    <label className="field"><span>调整后的优先级 *</span><select aria-label="调整后的优先级" value={priority} onChange={e => { setPriority(e.target.value as Priority); setConfirm(false); }}>{(["normal", "high", "urgent"] as const).map(p => <option key={p} value={p}>{priorityLabel[p]}</option>)}</select></label>
+    <label className="field"><span>调整后的优先级 *</span><select aria-label="调整后的优先级" value={priority} onChange={e => { setPriority(e.target.value as Priority); setConfirm(false); }}>{options.map(p => <option key={p} value={p}>{priorityLabel[p]}</option>)}</select></label>
     <label className="field"><span>调整原因 *</span><textarea aria-label="调整优先级原因" required maxLength={1000} rows={3} value={note} onChange={e => setNote(e.target.value)} /></label>
     <label className="checkbox-label"><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)} />确认调整申请优先级，申请仍待审批</label>
     <div className="modal-footer"><button type="button" className="button" onClick={onClose}>取消</button><button className="button primary" disabled={busy || priority === request.priority || !note.trim() || !confirm}>保存优先级</button></div>
@@ -33,7 +35,7 @@ export default function RequestPriorityForm({ request, bookings, resources, grou
     <section className="assignment-selected" aria-label="本次调整优先级的任务"><strong>{groupName(request)}</strong><p>当前：{priorityLabel[request.priority]} · 已选 {chosen.length} / {eligible.length} 台服务器</p></section>
     <div className="assignment-tools"><button type="button" className="text-button" onClick={() => choose(eligible.map(r => r.id))}>全选可调整服务器</button><button type="button" className="text-button" onClick={() => choose([])}>清空选择</button></div>
     <fieldset className="assignment-resources"><legend>选择本任务需要调整的服务器</legend>{eligible.map(r => <label key={r.id}><input type="checkbox" checked={ids.includes(r.id)} onChange={e => choose(e.target.checked ? [...ids, r.id] : ids.filter(id => id !== r.id))} /><span>{r.name}<small>{r.ip}</small></span></label>)}</fieldset>
-    <label className="field"><span>调整后的优先级 *</span><select aria-label="调整后的优先级" value={priority} onChange={e => { setPriority(e.target.value as Priority); setConfirm(false); }}>{(["normal", "high", "urgent"] as const).map(p => <option key={p} value={p}>{priorityLabel[p]}</option>)}</select></label>
+    <label className="field"><span>调整后的优先级 *</span><select aria-label="调整后的优先级" value={priority} onChange={e => { setPriority(e.target.value as Priority); setConfirm(false); }}>{options.map(p => <option key={p} value={p}>{priorityLabel[p]}</option>)}</select></label>
     <section className="priority-preview" aria-label="优先级调整影响预览" aria-live="polite">
       <strong>{priorityLabel[request.priority]} → {priorityLabel[priority]} · 剩余排期预览</strong>
       <p>共享服务器同级共用，高优先使用；低优排期保留，仅被覆盖时段不可用。</p>

@@ -271,6 +271,7 @@ export function visibleWeeklyState(s: State, actor: Actor): Pick<State, "weeklyP
       ...(p.v2 ? { v2: visibleWorkspace(p, hidden, contact, actor.groupId) } : {}),
       resourceIds: p.resourceIds?.filter(id => !hidden.has(id)),
       clearedResourceIds: p.clearedResourceIds?.filter(id => !hidden.has(id)),
+      routineEdits: p.routineEdits?.filter(edit => !hidden.has(edit.resourceId)),
       aiNote: "",
       rows: (p.v2 && !contact ? p.v2.sections.day.published?.rows ?? [] : p.rows)?.filter(row => !hidden.has(row.resourceId)).map(row => ({ ...row, assignments: row.assignments.filter(a => p.status === "published" || (contact && (p.layout === "table" || a.groupId === actor.groupId))) })),
       directory: contact ? ds.filter(d => d.planId === p.id && d.status === "active").map(d => ({ id: d.id, title: d.title, groupId: d.groupId })) : [],

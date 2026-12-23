@@ -21,7 +21,8 @@ export function priorityAdjustmentPreview(bookings: Booking[], resources: Resour
     return { ...p, segments: bookingAvailability(booking, simulated, resource?.sharingMode === "shared", resource?.timeBlocks) };
   });
   const impacts = bookings.filter(b => b.requestId !== request.id && resourceIds.includes(b.resourceId)
-    && b.status === "scheduled" && b.endAt > now && (b.sharedRoutine || resources.find(r => r.id === b.resourceId)?.sharingMode === "shared"))
+    && b.status === "scheduled" && b.endAt > now && (request.exclusiveUse || b.weeklyUse ||
+      b.sharedRoutine || resources.find(r => r.id === b.resourceId)?.sharingMode === "shared"))
     .flatMap(booking => {
       const blocks = resources.find(r => r.id === booking.resourceId)?.timeBlocks;
       const before = bookingAvailability(booking, bookings, true, blocks), after = bookingAvailability(booking, simulated, true, blocks);

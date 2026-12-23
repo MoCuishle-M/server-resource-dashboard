@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronLeft, ChevronRight, Plus, Search, Server, ListFilter } from "lucide-react";
 import { chinaDate, resourceSharingMode } from "@/lib/domain";
-import { resourceStatusLabels } from "@/lib/resource-policy";
+import { rackDisplayName, resourceRackId, resourceStatusLabels } from "@/lib/resource-policy";
 import { resourceSearch } from "@/lib/resource-search";
 import ResourceTypeFilter from "./resource-type-filter";
 import ListPagination, { useListPagination } from "./list-pagination";
@@ -13,6 +13,7 @@ import { compactRacks } from "@/lib/compact-racks";
 import { timeBlockTitle } from "@/lib/resource-time-blocks";
 import { scheduleNoteDisplay, scheduleNotes } from "@/lib/schedule-notes";
 import { bookingAvailability, priorityLabel } from "@/lib/priority";
+import { routinePlanRange } from "@/lib/routine-assignment";
 
 const localInput = (iso: string) => new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(0, 16);
 const fullTime = (iso: string) => new Intl.DateTimeFormat("zh-CN", {
@@ -23,7 +24,7 @@ const groupOrder = new Intl.Collator("zh-CN", { numeric: true });
 const groupStorageKey = "visitor-schedule-group-v1";
 
 function rackKey(r: Resource) {
-  const rack = r.rack?.trim();
+  const rack = resourceRackId(r);
   // A cabinet number can be reused in another room, and an empty value does not identify a cabinet.
   return rack ? JSON.stringify([r.family, r.zone, r.location.trim(), rack]) : JSON.stringify([r.id]);
 }
@@ -41,9 +42,8 @@ function groupByRack<T>(items: T[], getResource: (item: T) => Resource) {
 
 function resourceGroupLabel(r: Resource) {
   const zone = r.zone === "green" ? "绿区" : r.zone === "blue" ? "蓝区" : "未登记区域";
-  const rack = r.rack?.trim();
-  const cabinet = rack?.match(/^(?:计算柜|机柜|柜)?\s*(\d+)\s*柜?$/)?.[1];
-  return `${r.family || "未登记类型"} ${r.family === "A5" && rack ? `${zone}${cabinet ? cabinet + "柜" : " " + rack}` : zone}`;
+  const rack = resourceRackId(r);
+  return `${r.family || "未登记类型"} ${rack ? zone + " " + rackDisplayName(rack) : zone}`;
 }
 
 type ScheduleMoveContext = {
@@ -75,7 +75,7 @@ function nodeNumber(resource: Resource) {
   return Number(resource.name.match(/(?:CPU|节点)[\s_-]*(\d+)$/i)?.[1]);
 }
 
-export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRequest, onPriority, onTimeBlock, moveContext }: {
+export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRoutine, onRequest, onPriority, onTimeBlock, moveContext }: {
   resources: Resource[];
   bookings: Booking[];
   groups: Group[];
@@ -85,6 +85,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   renderCurrentUse: (groupId: string) => ReactNode;
   onRangeChange: (range: TimelineRange) => void;
   onDetail: (resource: Resource) => void;
+  onRoutine: (resource: Resource, range: TimelineRange, summaryRange: TimelineRange) => void;
   onRequest?: (ids: string[], range: TimelineRange) => void;
   onPriority?: (booking: Booking) => void;
   onTimeBlock?: (resource: Resource, range?: TimelineRange, block?: ResourceTimeBlock) => void;
@@ -295,22 +296,31 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     .map(resource => {
       const { bars } = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range, editing);
       const regular = new Map<string, Booking[]>();
-      const summaryBars = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), summaryRange).bars;
-      for (const { booking } of summaryBars) {
-        if (isDedicatedBooking(booking) || editing && requestById.has(booking.requestId)) continue;
+      const resourceBookings = timelineBookings.filter(b => b.resourceId === resource.id);
+      const currentView = range.startAt <= now && now < range.endAt;
+      const activeRoutine = resourceBookings.filter(b => b.status === "scheduled" && !isDedicatedBooking(b) && b.startAt <= now && b.endAt > now);
+      const activeEdit = weeklyPlans.some(p => p.routineEdits?.some(edit => edit.resourceId === resource.id && edit.startAt <= now && now < edit.endAt));
+      const summaryBookings = currentView && (activeRoutine.length || activeEdit)
+        ? activeRoutine
+        : layoutBookings(resourceBookings, summaryRange).bars.map(bar => bar.booking)
+          .filter(b => !currentView || b.status === "scheduled" && b.endAt > now);
+      for (const booking of summaryBookings) {
+        if (isDedicatedBooking(booking) || booking.status === "preempted") continue;
         const entries = regular.get(booking.groupId);
         if (entries) entries.push(booking);
         else regular.set(booking.groupId, [booking]);
       }
       return {
         resource, regular,
+        routineMatch: !!group && resourceBookings.some(b => b.groupId === group && !isDedicatedBooking(b) &&
+          ["scheduled", "released"].includes(b.status) && b.startAt < range.endAt && range.startAt < b.endAt),
         notes: scheduleNoteDisplay(scheduleNotes(weeklyPlans, resource.id, range)),
         blocks: layoutTimeBlocks(resource.timeBlocks ?? [], range),
         availability: group ? layoutGroupAvailability(resource, bookings, group, range) : [],
-        elevated: bars.filter(({ booking }) => isDedicatedBooking(booking) || editing && requestById.has(booking.requestId)),
+        elevated: bars.filter(({ booking }) => isDedicatedBooking(booking)),
       };
     })
-    .filter(row => !group || row.regular.size > 0 || row.elevated.length > 0);
+    .filter(row => !group || row.regular.has(group) || row.routineMatch || row.elevated.length > 0);
   const sortedResourceRows = resourceRows.sort((a, b) => {
     const x = a.resource;
     const y = b.resource;
@@ -338,7 +348,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     <div className="section-heading schedule-heading">
       <div>
         <h2>资源时间线</h2>
-        <p>{group ? "已选择使用组：绿色表示该组普通时段可用，灰色表示不可用。其他组的多机任务占用和停用时段也会计入不可用区间。" : "「使用组」显示常态安排；当前范围在周一12:00前显示上周，12:00起显示本周。历史及其他日期按所选范围显示。右侧显示多机、高优、紧急排期和时段标记，同级重叠时分行。未被临时占用或停用的时段按常态安排使用。"}点击 IP 或组名可查看详情。</p>
+        <p>{group ? "绿色表示本组常态可用时段，独占任务及停用时段暂停常态使用。" : "左侧为常态使用组，右侧为独占任务与停用时段。"}点击 IP 或组名可查看详情。</p>
       </div>
       {moveContext && !editing && <button type="button" className="button" onClick={() => setMoveRevision(moveContext.revision)}>批量调整排期</button>}
       <div className="schedule-modes" aria-label="排期查看方式">
@@ -472,8 +482,11 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
           </div></td>}
           <td className="schedule-usage-cell">
             {regular.size ? <div className="schedule-usage-list">{[...regular].sort(([a], [b]) => groupOrder.compare(groupName(a), groupName(b))).map(([groupId, entries]) =>
-              <button key={groupId} className="schedule-usage-name" title={entries.map(b => bookingText(b, r).label).join("\n\n")} onClick={() => onDetail(r)}>{groupName(groupId)}</button>
-            )}</div> : group ? <button className="schedule-usage-name" title={elevated.map(({ booking }) => bookingText(booking, r).label).join("\n\n")} onClick={() => onDetail(r)}>{groupName(group)}</button> : <span className="muted" aria-label="无常态使用组">—</span>}
+              <button key={groupId} className="schedule-usage-name" title={entries.map(b => `${groupName(b.groupId)} · ${fullTime(b.startAt)} — ${fullTime(b.endAt)}`).join("\n")} onClick={() => onRoutine(r, range, summaryRange)}>{groupName(groupId)}</button>
+            )}</div> : moveContext && r.status === "available" && range.endAt > now && weeklyPlans.some(p =>
+              routinePlanRange(p, r.id, range, now))
+              ? <button className="schedule-usage-name muted" aria-label="分配常态使用组" onClick={() => onRoutine(r, range, summaryRange)}>—</button>
+              : <span className="muted" aria-label="无常态使用组">—</span>}
           </td>
           <td className={`timeline-cell${editing ? " schedule-move-target" : ""}`}
             onDragOver={editing ? event => { if (dragged.current) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } } : undefined}
@@ -491,7 +504,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
             <div className="timeline-track" style={{ height: `calc(${Math.max(blocks.lanes, ...elevated.map(bar => bar.lane + 1))} * var(--timeline-lane-height) + 12px)` }}>
             {!group && !elevated.length && !blocks.bars.length && (r.status !== "available" || !regular.size) && <span className="timeline-empty">{r.status !== "available" ? resourceStatusLabels[r.status] : "暂无排期"}</span>}
             {availability.map(segment => {
-              const status = segment.available ? "普通时段可用" : "普通时段不可用";
+              const status = segment.available ? "常态时段可用" : "常态时段不可用";
               const label = `${groupName(group)} · ${status} · ${fullTime(segment.startAt)} — ${fullTime(segment.endAt)}${segment.reason ? ` · ${segment.reason}` : ""}`;
               return <button key={segment.startAt} className={`booking-chip timeline-booking timeline-ordinary ${segment.available ? "is-available" : "is-unavailable"}`} style={{ left: `${segment.left}%`, width: `${segment.width}%`, top: "6px" }} title={label} aria-label={label} onClick={() => onDetail(r)}>
                 <span className="timeline-summary">{segment.available ? "可用" : "不可用"}</span>
@@ -503,7 +516,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
             })}
             {elevated.map(({ booking: b, lane, left, width, continuesBefore, continuesAfter }) => {
               const { label: bookingLabel, status, isBlocked } = bookingText(b, r);
-              const label = b.priority === "normal" && isDedicatedBooking(b) ? `多机任务 · ${bookingLabel}` : bookingLabel;
+              const label = b.priority === "normal" && isDedicatedBooking(b) ? `历史任务 · ${bookingLabel}` : bookingLabel;
               const editable = !!onPriority && b.status === "scheduled" && b.endAt > now;
               const eligibleForMove = !!moveContext && movableBooking(sourceBookings.get(b.id) ?? b, requestById.get(b.requestId), now);
               const canMove = editing && eligibleForMove;
@@ -538,7 +551,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
       {!resourceRows.length && <div className="empty"><Server size={28} /><h3>{resources.length ? "没有符合条件的排期资源" : "添加资源后即可查看排期"}</h3></div>}
     </div>
     <ListPagination pagination={pagination} label="资源时间线" bottom />
-    <div className="schedule-legend priority-legend">{group && <><span><i className="priority-swatch ordinary-available" />普通时段可用</span><span><i className="priority-swatch ordinary-unavailable" />普通时段不可用</span></>}{resourceRows.some(row => row.elevated.some(({ booking }) => booking.priority === "normal")) && <span><i className="priority-swatch normal" />多机任务 · 普通</span>}<span><i className="priority-swatch high" />{group ? "多机任务 · 高优" : "高优"}</span><span><i className="priority-swatch urgent" />{group ? "多机任务 · 紧急" : "紧急"}</span><span><i className="priority-swatch time-block-emergency" />紧急占用标记</span><span><i className="priority-swatch time-block-upgrade" />正在升级</span><span>同级共用仅适用于共享服务器</span></div>
+    <div className="schedule-legend priority-legend">{group && <><span><i className="priority-swatch ordinary-available" />常态时段可用</span><span><i className="priority-swatch ordinary-unavailable" />常态时段不可用</span></>}{resourceRows.some(row => row.elevated.some(({ booking }) => booking.priority === "normal")) && <span><i className="priority-swatch normal" />历史普通任务</span>}<span><i className="priority-swatch high" />{group ? "独占任务 · 高优" : "高优"}</span><span><i className="priority-swatch urgent" />{group ? "独占任务 · 紧急" : "紧急"}</span><span><i className="priority-swatch time-block-emergency" />紧急占用标记</span><span><i className="priority-swatch time-block-upgrade" />正在升级</span></div>
   </section>;
   return <>
     <div className="filters schedule-page-filters">
