@@ -74,7 +74,7 @@ function nodeNumber(resource: Resource) {
   return Number(resource.name.match(/(?:CPU|节点)[\s_-]*(\d+)$/i)?.[1]);
 }
 
-export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRequest, onPriority, onTimeBlock, moveContext }: {
+export default function ScheduleTimeline({ resources, bookings, groups, rememberGroup = false, weeklyPlans = [], now, renderCurrentUse, onRangeChange, onDetail, onRoutine, onRequest, onPriority, onTimeBlock, moveContext }: {
   resources: Resource[];
   bookings: Booking[];
   groups: Group[];
@@ -84,6 +84,7 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   renderCurrentUse: (groupId: string) => ReactNode;
   onRangeChange: (range: TimelineRange) => void;
   onDetail: (resource: Resource) => void;
+  onRoutine: (resource: Resource, range: TimelineRange, summaryRange: TimelineRange) => void;
   onRequest?: (ids: string[], range: TimelineRange) => void;
   onPriority?: (booking: Booking) => void;
   onTimeBlock?: (resource: Resource, range?: TimelineRange, block?: ResourceTimeBlock) => void;
@@ -294,8 +295,15 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
     .map(resource => {
       const { bars } = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id && (!group || b.groupId === group)), range, editing);
       const regular = new Map<string, Booking[]>();
-      const summaryBars = layoutBookings(timelineBookings.filter(b => b.resourceId === resource.id), summaryRange).bars;
-      for (const { booking } of summaryBars) {
+      const resourceBookings = timelineBookings.filter(b => b.resourceId === resource.id);
+      const currentView = range.startAt <= now && now < range.endAt;
+      const activeRoutine = resourceBookings.filter(b => b.status === "scheduled" && !isDedicatedBooking(b) && b.startAt <= now && b.endAt > now);
+      const activeEdit = weeklyPlans.some(p => p.routineEdits?.some(edit => edit.resourceId === resource.id && edit.startAt <= now && now < edit.endAt));
+      const summaryBookings = currentView && (activeRoutine.length || activeEdit)
+        ? activeRoutine
+        : layoutBookings(resourceBookings, summaryRange).bars.map(bar => bar.booking)
+          .filter(b => !currentView || b.status === "scheduled" && b.endAt > now);
+      for (const booking of summaryBookings) {
         if (isDedicatedBooking(booking) || booking.status === "preempted") continue;
         const entries = regular.get(booking.groupId);
         if (entries) entries.push(booking);
@@ -303,13 +311,15 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
       }
       return {
         resource, regular,
+        routineMatch: !!group && resourceBookings.some(b => b.groupId === group && !isDedicatedBooking(b) &&
+          ["scheduled", "released"].includes(b.status) && b.startAt < range.endAt && range.startAt < b.endAt),
         notes: scheduleNoteDisplay(scheduleNotes(weeklyPlans, resource.id, range)),
         blocks: layoutTimeBlocks(resource.timeBlocks ?? [], range),
         availability: group ? layoutGroupAvailability(resource, bookings, group, range) : [],
         elevated: bars.filter(({ booking }) => isDedicatedBooking(booking)),
       };
     })
-    .filter(row => !group || row.regular.has(group) || row.elevated.length > 0);
+    .filter(row => !group || row.regular.has(group) || row.routineMatch || row.elevated.length > 0);
   const sortedResourceRows = resourceRows.sort((a, b) => {
     const x = a.resource;
     const y = b.resource;
@@ -471,8 +481,12 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
           </div></td>}
           <td className="schedule-usage-cell">
             {regular.size ? <div className="schedule-usage-list">{[...regular].sort(([a], [b]) => groupOrder.compare(groupName(a), groupName(b))).map(([groupId, entries]) =>
-              <button key={groupId} className="schedule-usage-name" title={entries.map(b => bookingText(b, r).label).join("\n\n")} onClick={() => onDetail(r)}>{groupName(groupId)}</button>
-            )}</div> : <span className="muted" aria-label="无常态使用组">—</span>}
+              <button key={groupId} className="schedule-usage-name" title={entries.map(b => `${groupName(b.groupId)} · ${fullTime(b.startAt)} — ${fullTime(b.endAt)}`).join("\n")} onClick={() => onRoutine(r, range, summaryRange)}>{groupName(groupId)}</button>
+            )}</div> : moveContext && r.status === "available" && range.endAt > now && weeklyPlans.some(p =>
+              p.v2?.sections.day.published && p.resourceIds?.includes(r.id) && p.endAt && p.endAt > now &&
+              p.v2.startAt < range.endAt && range.startAt < p.endAt)
+              ? <button className="schedule-usage-name muted" aria-label="分配常态使用组" onClick={() => onRoutine(r, range, summaryRange)}>—</button>
+              : <span className="muted" aria-label="无常态使用组">—</span>}
           </td>
           <td className={`timeline-cell${editing ? " schedule-move-target" : ""}`}
             onDragOver={editing ? event => { if (dragged.current) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } } : undefined}

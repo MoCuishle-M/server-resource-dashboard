@@ -14,6 +14,7 @@ import { extensionResourceIds } from "./request-extension";
 import { concreteExcludedRacks, excludedRacks, inventoryRacks, rackEnabled, excludedResourceIds, legacyPlanningResources, resourceStatusLabels, visibleResourceState } from "./resource-policy";
 import { applyWeeklyAction, visibleWeeklyState } from "./weekly-actions";
 import { reflectReassignment, restoreRoutineAfterCancellation } from "./weekly-publication";
+import { routineAssignment, applyRoutineAssignment } from "./routine-assignment";
 import { applyWeeklyTableAction } from "./weekly-table-actions";
 import { applyWorkspaceAction, suppressWorkspaceRanges } from "./weekly-workspace-actions";
 import { applyWeeklyExcelAction } from "./weekly-excel-actions";
@@ -1146,6 +1147,29 @@ export function mutate(
           bookings: s.bookings.filter(b => b.requestId === target.id && selected.has(b.resourceId)), note });
       break;
     }
+    case "routine.assign": {
+      needAdmin();
+      const resourceId = text(action.resourceId, "服务器");
+      const range = action.range as { startAt?: unknown; endAt?: unknown } | undefined;
+      if (!range || typeof range.startAt !== "string" || typeof range.endAt !== "string" ||
+          !Number.isFinite(Date.parse(range.startAt)) || !Number.isFinite(Date.parse(range.endAt))) fail("排期范围无效");
+      const normalized = { startAt: new Date(range.startAt).toISOString(), endAt: new Date(range.endAt).toISOString() };
+      const assignment = routineAssignment(s, resourceId, normalized, now);
+      if (!assignment || assignment.plan?.id !== action.planId) fail("常态分配已变化或时段已结束，请刷新后重试", 409);
+      if (!Array.isArray(action.groupIds) || action.groupIds.length > 200 ||
+          action.groupIds.some(id => typeof id !== "string" || !s.groups.some(g => g.id === id))) fail("使用组无效");
+      const groupIds = [...new Set(action.groupIds as string[])];
+      if (groupIds.length === assignment.groupIds.length && groupIds.every(id => assignment.groupIds.includes(id))) fail("常态使用组未变化");
+      if (s.bookings.some(b => b.resourceId === resourceId && b.status === "scheduled" && isRoutineBooking(b) &&
+          overlaps(b, assignment) && s.requests.some(q => q.id === b.requestId && q.pendingExtension)))
+        fail("请先处理待审批的常态续期", 409);
+      const before = { groupIds: assignment.groupIds, startAt: assignment.startAt, endAt: assignment.endAt };
+      applyRoutineAssignment(s, assignment, groupIds, actor, now);
+      const names = (groups: string[]) => groups.map(id => s.groups.find(g => g.id === id)?.name ?? id).join("、") || "无";
+      audit("调整常态使用组", "resource", resourceId, `${names(assignment.groupIds)} → ${names(groupIds)}`,
+        before, { ...before, groupIds });
+      break;
+    }
     case "request.reassign": {
       needAdmin();
       const r = findRequest();
@@ -1167,6 +1191,8 @@ export function mutate(
       const before = structuredClone(r);
       const selected = new Set(resourceIds);
       const bookings = s.bookings.filter(b => b.requestId === r.id && selected.has(b.resourceId));
+      if (bookings.some(b => isRoutineBooking(b) && b.startAt < now))
+        fail("已生效的常态归属请在使用排期中调整，以保留历史使用记录", 409);
       const oldBookings = structuredClone(bookings);
       let target = r;
       if (resourceIds.length < r.resourceIds.length) {

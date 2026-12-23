@@ -174,7 +174,10 @@ export function routineRanges(plan: WeeklyPlan, row: WeeklyServerRow, range: Tim
   const workspace = plan.v2!;
   const reassignments = (workspace.routineReassignments ?? [])
     .filter(change => change.resourceId === row.resourceId && overlaps(change, range));
-  const suppressions = workspace.suppressions.filter(change => change.resourceId === row.resourceId);
+  const suppressions = [
+    ...workspace.suppressions.filter(change => change.resourceId === row.resourceId),
+    ...(plan.routineEdits ?? []).filter(change => change.resourceId === row.resourceId).map(change => ({ ...change, groupId: undefined })),
+  ];
   const ranges: (WeeklyServerAssignment & TimelineRange)[] = [];
   for (const assignment of row.assignments) {
     let pieces = [{ ...assignment, ...range }];
@@ -210,6 +213,7 @@ export function routineRanges(plan: WeeklyPlan, row: WeeklyServerRow, range: Tim
 
 export function rebuildWorkspaceBookings(s: State, p: WeeklyPlan, now: string, actor: { userId: string; displayName: string }) {
   for (const b of s.bookings) if (b.endAt > now && ["scheduled", "preempted"].includes(b.status) && s.requests.find(q => q.id === b.requestId)?.weeklyPlanId === p.id) {
+    if (b.weeklyUse === "regular" && p.routineEdits?.some(edit => edit.resourceId === b.resourceId && overlaps(edit, b))) continue;
     if (b.startAt < now) { b.endAt = now; b.status = "released"; } else b.status = "cancelled"; b.updatedAt = now;
   }
   for (const q of s.requests) if (q.weeklyPlanId === p.id) { delete q.pendingExtension; if (q.status === "approved" && !s.bookings.some(b => b.requestId === q.id && b.status === "scheduled" && b.endAt > now)) q.status = "cancelled"; }
@@ -224,7 +228,7 @@ export function rebuildWorkspaceBookings(s: State, p: WeeklyPlan, now: string, a
       s.bookings.push({ id: crypto.randomUUID(), requestId, resourceId: id, groupId, ...piece, purpose, priority: "normal", weeklyUse: weeklySection === "day" ? "regular" : "multi", status: "scheduled", parentId: "", createdAt: now, updatedAt: now });
     }
   };
-  for (const row of day?.rows ?? []) for (const a of row.assignments) for (const piece of subtractRanges(workspaceRange(p), overlays.filter(x => x.resourceId === row.resourceId))) add(row.resourceId, a.groupId, a.purpose || "常态分配", a.demandId, piece, "day");
+  for (const row of day?.rows ?? []) for (const a of row.assignments) for (const piece of subtractRanges(workspaceRange(p), [...overlays, ...(p.routineEdits ?? [])].filter(x => x.resourceId === row.resourceId))) add(row.resourceId, a.groupId, a.purpose || "常态分配", a.demandId, piece, "day");
   for (const x of overlays) add(x.resourceId, x.groupId, x.purpose, x.demandId, x, "multi");
 }
 

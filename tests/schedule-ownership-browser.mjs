@@ -69,6 +69,21 @@ try {
   await expect(usage).not.toContainText(state.groups[1].name);
   await filter.selectOption("");
 
+  await usage.getByRole("button", { name: state.groups[0].name, exact: true }).click();
+  const routineDialog = page.getByRole("dialog", { name: "常态使用组", exact: true });
+  await expect(routineDialog).toBeVisible();
+  await expect(routineDialog.getByRole("checkbox", { name: state.groups[0].name, exact: true })).toBeChecked();
+  await routineDialog.getByRole("checkbox", { name: state.groups[0].name, exact: true }).uncheck();
+  await routineDialog.getByRole("checkbox", { name: state.groups[3].name, exact: true }).check();
+  await routineDialog.getByRole("button", { name: "保存常态分配", exact: true }).click();
+  await expect(routineDialog).toHaveCount(0);
+  await expect(usage).toContainText(state.groups[3].name);
+  await expect(usage).not.toContainText(state.groups[0].name);
+  assert.equal(state.bookings.find(b => b.id === routine.id).groupId, "g1");
+  assert.equal(state.bookings.find(b => b.id === routine.id).endAt, now);
+  assert.equal(state.bookings.find(b => b.id === legacyTask.id).groupId, "g2");
+  await expect(row.locator(".timeline-booking")).toContainText("历史负载均衡测试");
+
   await page.getByRole("button", { name: "申请资源", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "申请服务器资源", exact: true });
   const priority = dialog.getByLabel("任务优先级", { exact: true });
@@ -81,7 +96,7 @@ try {
   await dialog.getByRole("button", { name: "提交申请", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   assert.equal(state.requests.at(-1).exclusiveUse, true);
-  console.log("PASS: routine ownership, historical task display, exclusive request form");
+  console.log("PASS: routine ownership handover, history retention, exclusive request form");
 } finally {
   await browser.close();
 }

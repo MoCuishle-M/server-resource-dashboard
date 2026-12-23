@@ -4,7 +4,10 @@ import { Miniflare } from "miniflare";
 import { readFile, readdir } from "node:fs/promises";
 import { loadState, saveState } from "../lib/repository";
 import { demoAdmin, demoContact } from "../lib/demo";
-import { activeBookings, approvalConflicts, mutate, serializePublic } from "../lib/domain";
+import { activeBookings, approvalConflicts, groupUsage, mutate, serializePublic } from "../lib/domain";
+import { routineAssignment } from "../lib/routine-assignment";
+import { analyzeUsage, usageRange } from "../lib/npu-usage";
+import { routineUsageBooking } from "../lib/npu-usage-scope";
 import { bookingAvailability, requestPriorityPreview } from "../lib/priority";
 import { serverScheduleProjection } from "../lib/server-schedule-sync";
 import { meetingDemo } from "../lib/meeting-demo";
@@ -1539,4 +1542,114 @@ test("a newly registered room with the same cabinet number is independent in the
     groups: ws(s).participantGroupIds, reservedRacks: [physicalRackKey(prior)] });
   assert.equal(meetingRoutine(configured, current(configured), now).protectedPool.some(r => r.id === newRack.id), false);
   assert.equal(meetingRoutine(configured, current(configured), now).flex.some(r => r.id === newRack.id), true);
+});
+
+test("routine handover preserves elapsed owner, task overlays, shared usage and next-week inheritance", () => {
+  const base = day(meetingDemo(now));
+  const resourceId = "server-02-0";
+  const original = base.bookings.find(b => b.resourceId === resourceId && b.weeklyUse === "regular")!;
+  const handover = "2026-12-15T06:30:00.000Z";
+  const taskStart = "2026-12-15T13:00:00.000Z", taskEnd = "2026-12-15T14:00:00.000Z";
+  const range = { startAt: "2026-12-14T16:00:00.000Z", endAt: "2026-12-15T16:00:00.000Z" };
+  const pending = mutate(base, demoAdmin, { type: "request.create", resourceIds: [resourceId], groupId: "g3",
+    startAt: taskStart, endAt: taskEnd, priority: "high", purpose: "独占任务" }, now);
+  const taskId = pending.requests.at(-1)!.id;
+  const approved = mutate(pending, demoAdmin, { type: "request.review", id: taskId, approve: true }, now);
+  const action = { type: "routine.assign", resourceId, planId: current(base).id, range, groupIds: ["g4", "g5"] };
+  assert.throws(() => mutate(approved, demoContact, action, handover), /管理员/);
+  const changed = mutate(approved, demoAdmin, action, handover);
+  const past = changed.bookings.find(b => b.id === original.id)!;
+  assert.equal(past.groupId, original.groupId);
+  assert.equal(past.startAt, original.startAt);
+  assert.equal(past.endAt, handover);
+  assert.equal(past.status, "released");
+  assert.deepEqual(changed.bookings.find(b => b.requestId === taskId), approved.bookings.find(b => b.requestId === taskId));
+  assert.deepEqual(ownersAt(changed, resourceId, handover), ["g4", "g5"]);
+  assert.deepEqual(ownersAt(changed, resourceId, taskStart), ["g3"]);
+  assert.deepEqual(ownersAt(changed, resourceId, taskEnd), ["g4", "g5"]);
+  assert.deepEqual(priorRoutine(changed, "2026-12-21").find(row => row.resourceId === resourceId)?.assignments.map(a => a.groupId).sort(), ["g4", "g5"]);
+  const next = nextDayPlan(changed);
+  assert.deepEqual(meetingRoutine(next, next.weeklyPlans[1], now).owners.get(resourceId)?.sort(), ["g4", "g5"]);
+
+  const isolated = { ...changed, resources: changed.resources.filter(r => r.id === resourceId),
+    bookings: changed.bookings.filter(b => b.resourceId === resourceId) };
+  assert.equal(groupUsage(isolated, original.groupId, taskEnd).hours,
+    (Date.parse(handover) - Date.parse(original.startAt)) / 3600000);
+  const telemetry = [{ resourceId, day: "2026-12-15", expected: 8,
+    samples: { 869: [8, 2, 8, 160], 870: [8, 4, 8, 320], 1260: [8, 8, 8, 640], 1320: [8, 6, 8, 480] } }] as Parameters<typeof analyzeUsage>[1];
+  const usageWindow = usageRange("2026-12-15", "2026-12-15", Date.parse("2026-12-16T00:00:00.000Z"));
+  const routineBookingIds = new Set(isolated.bookings.filter(routineUsageBooking(isolated.requests)).map(b => b.id));
+  const usage = (scope: "shared-all" | "exclusive") => analyzeUsage(isolated, telemetry, [], usageWindow, "", "", undefined,
+    { scope, routineBookingIds });
+  const regular = usage("shared-all");
+  assert.equal(regular.groups.find(g => g.id === original.groupId)?.occupied, 2);
+  assert.equal(regular.groups.find(g => g.id === "g4")?.occupied, 10);
+  assert.equal(regular.groups.find(g => g.id === "g5")?.occupied, 10);
+  assert.equal(regular.fleet.occupied, 12);
+  assert.equal(usage("exclusive").groups.find(g => g.id === "g3")?.occupied, 8);
+
+  const cleared = mutate(changed, demoAdmin, { ...action, groupIds: [] }, taskEnd);
+  assert.deepEqual(ownersAt(cleared, resourceId, taskEnd), []);
+  assert.equal(priorRoutine(cleared, "2026-12-21").find(row => row.resourceId === resourceId), undefined);
+  const restored = mutate(cleared, demoAdmin, { ...action, groupIds: [original.groupId] },
+    "2026-12-15T14:01:00.000Z");
+  assert.deepEqual(priorRoutine(restored, "2026-12-21").find(row => row.resourceId === resourceId)?.assignments.map(a => a.groupId), [original.groupId]);
+  assert.throws(() => mutate(changed, demoAdmin, { ...action, planId: "stale" }, handover), /常态分配已变化/);
+});
+
+test("future routine edit is effective at week start and preserves legacy task restoration rules", () => {
+  const s = day(meetingDemo(now));
+  const id = "server-02-0";
+  const original = s.bookings.find(b => b.resourceId === id && b.weeklyUse === "regular")!;
+  const task = multi(s).demands[1];
+  const published = publish(s, [task.id]);
+  const action = { type: "routine.assign", resourceId: id, planId: current(s).id,
+    range: { startAt: ws(s).startAt, endAt: current(s).endAt! }, groupIds: ["g4"] };
+  const changed = mutate(published, demoAdmin, action, now);
+  assert.equal(changed.bookings.find(b => b.id === original.id)?.status, "cancelled");
+  const replacement = changed.bookings.find(b => b.resourceId === id && b.groupId === "g4" && b.weeklyUse === "regular")!;
+  assert.equal(replacement.startAt, ws(s).startAt);
+  assert.equal(replacement.endAt, current(s).endAt);
+  const multiBooking = changed.bookings.find(b => b.resourceId === id && b.weeklyUse === "multi");
+  assert.ok(multiBooking);
+  const released = mutate(changed, demoAdmin, { type: "request.cancel", id: multiBooking.requestId }, now);
+  assert.deepEqual(ownersAt(released, id, multiBooking.startAt), ["g4"]);
+  assert.equal(released.bookings.filter(b => b.resourceId === id && b.groupId === original.groupId && b.status === "scheduled").length, 0);
+  assert.deepEqual(routineAssignment(released, id, action.range, now)?.groupIds, ["g4"]);
+});
+
+test("legacy routine imported without a weekly plan also preserves historical group", () => {
+  const s = day(meetingDemo(now));
+  const id = "server-12-2";
+  const original = s.bookings.find(b => b.resourceId === id && b.weeklyUse === "regular")!;
+  const request = s.requests.find(r => r.id === original.requestId)!;
+  original.weeklyUse = undefined;
+  original.purpose = request.purpose = "12.14周排期｜常态｜蓝区A5";
+  delete request.weeklyPlanId;
+  delete request.weeklySection;
+  s.weeklyPlans = [];
+  s.bookings = [original];
+  s.requests = [request];
+  const at = "2026-12-15T06:30:00.000Z";
+  const action = { type: "routine.assign", resourceId: id, range: { startAt: original.startAt, endAt: original.endAt }, groupIds: ["g6"] };
+  const changed = mutate(s, demoAdmin, action, at);
+  assert.equal(changed.bookings.find(b => b.id === original.id)?.groupId, original.groupId);
+  assert.equal(changed.bookings.find(b => b.id === original.id)?.endAt, at);
+  assert.deepEqual(ownersAt(changed, id, at), ["g6"]);
+  assert.throws(() => mutate(s, demoAdmin, { type: "request.reassign", id: request.id, resourceIds: [id],
+    groupId: "g6", purpose: "常态分配" }, at), /保留历史/);
+});
+
+
+test("three manually co-assigned routine groups inherit one physical machine next week", () => {
+  const s = day(meetingDemo(now));
+  const id = "server-02-0";
+  const changed = mutate(s, demoAdmin, { type: "routine.assign", resourceId: id,
+    planId: current(s).id, range: { startAt: ws(s).startAt, endAt: current(s).endAt! },
+    groupIds: ["g4", "g5", "g6"] }, "2026-12-15T06:30:00.000Z");
+  const next = nextDayPlan(changed);
+  const draft = meetingRoutine(next, next.weeklyPlans[1], now);
+  assert.deepEqual(draft.owners.get(id)?.sort(), ["g4", "g5", "g6"]);
+  assert.equal(draft.required, 24);
+  assert.equal(draft.shortage, 0);
 });

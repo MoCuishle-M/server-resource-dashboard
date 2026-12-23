@@ -5,7 +5,7 @@ import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
 import { rackDisplayName, rackEnabled } from "@/lib/resource-policy";
-import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, physicalRackKey, meetingRackLabel, isReserved, taskTags } from "@/lib/weekly-meeting";
+import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, physicalRackKey, meetingRackLabel, isReserved, taskTags, priorRoutine } from "@/lib/weekly-meeting";
 import { intakePoolOf } from "@/lib/weekly-intake";
 import { inferredWeeklyCards, rackKey, weeklyPools } from "@/lib/weekly-excel-plan";
 import type { Action, GreenMachine, MeetingPool, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
@@ -136,9 +136,10 @@ export function Setup({
   const [reserved, setReserved] = useState(
     inheritedReserved.filter((id) => selected.includes(id)),
   );
+  const inheritedGroups = new Set(!editing ? priorRoutine(s, week).flatMap(row => row.assignments.map(a => a.groupId)) : []);
   const [groups, setGroups] = useState(
     meetingGroups(s)
-      .filter((g) => !prev || prev.v2?.participantGroupIds.includes(g.id) || priorBlue?.v2?.participantGroupIds.includes(g.id))
+      .filter((g) => !prev || prev.v2?.participantGroupIds.includes(g.id) || priorBlue?.v2?.participantGroupIds.includes(g.id) || inheritedGroups.has(g.id))
       .map((g) => g.id),
   );
   const resources = pool.filter((r) => selected.includes(physicalRackKey(r)));

@@ -1099,7 +1099,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                               }}
                             />
                           ) : (
-                            g.count
+                            sec.published ? assigned.length : g.count
                           )}
                         </td>
                         <td>{resourceNames(s, reserved) || "—"}</td>

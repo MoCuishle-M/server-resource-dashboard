@@ -193,8 +193,10 @@ export function priorRoutine(s: State, week: string, prior = priorDayPlan(s, wee
   const end = new Map<string, string>();
   for (const b of s.bookings) {
     if (!owner.has(b.requestId) || b.status !== "scheduled" || prior.clearedResourceIds?.includes(b.resourceId)) continue;
+    const edited = prior.routineEdits?.filter(edit => edit.resourceId === b.resourceId).sort((a, b) => b.endAt.localeCompare(a.endAt))[0];
+    if (edited && (b.endAt < edited.endAt || b.weeklyUse !== "regular")) continue;
     if (
-      prior.v2?.suppressions.some(
+      !edited && prior.v2?.suppressions.some(
         (x) =>
           x.resourceId === b.resourceId &&
           (!x.groupId || x.groupId === b.groupId) &&
@@ -521,7 +523,7 @@ export function meetingRoutine(
       for (const id of ids) {
         if (owners.has(id)) continue;
         const prior = returning.filter((g) => g.assigned.length < g.count && owned(g.groupId, id));
-        if ((prior.length > 1) === paired) for (const g of prior.slice(0, 2)) assign(g, id);
+        if ((prior.length > 1) === paired) for (const g of prior) assign(g, id);
       }
     }
   }
@@ -554,7 +556,8 @@ export function meetingRoutine(
   for (const g of groups) g.assigned.sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
   const invalidManual = groups.some((g) => g.invalidManual);
   const sharedCount = [...owners.values()].filter((x) => x.length > 1).length;
-  const required = groups.reduce((n, g) => n + g.count, 0) - sharedCount;
+  const sharedSeats = [...owners.values()].reduce((n, groupIds) => n + Math.max(0, groupIds.length - 1), 0);
+  const required = groups.reduce((n, g) => n + g.count, 0) - sharedSeats;
   const shortage = Math.max(0, required - flex.length);
   const reservedRacks = enabledReservedRacks(s, p);
   const noGuarantee = !!reservedRacks.length && !protectedPool.length;

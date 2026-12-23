@@ -83,6 +83,8 @@ import RequestResourcePicker from "./request-resource-picker";
 import RequestPriorityPreview from "./request-priority-preview";
 import { bookingAvailability, displayBookings, isRoutineBooking } from "@/lib/priority";
 import RequestAssignmentForm from "./request-assignment-form";
+import RoutineAssignmentForm from "./routine-assignment-form";
+import { routineAssignment } from "@/lib/routine-assignment";
 import RequestPriorityForm from "./request-priority-form";
 import RequestExtensionForm from "./request-extension-form";
 import WeeklyPlanning from "./weekly-workspace";
@@ -315,6 +317,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     [detail, setDetail] = useState<Resource | null>(null),
     [review, setReview] = useState<UsageRequest | null>(null),
     [assignmentRequest, setAssignmentRequest] = useState<UsageRequest | null>(null),
+    [routineEditor, setRoutineEditor] = useState<{ resourceId: string; range: TimelineRange; summaryRange: TimelineRange } | null>(null),
     [reviewApprove, setReviewApprove] = useState(true),
     [reviewNote, setReviewNote] = useState(""),
     [preempt, setPreempt] = useState(false),
@@ -565,7 +568,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
   }
   const canReassign = (r: UsageRequest) => admin && r.endAt > clock &&
     !r.pendingExtension &&
-    (r.status === "pending" || (r.status === "approved" && remainingBookings(r).length > 0));
+    (r.status === "pending" || (r.status === "approved" && remainingBookings(r).some(b => !isRoutineBooking(b))));
   function openAssignment(r: UsageRequest, resourceId?: string) {
     setToast(null);
     setReview(null);
@@ -577,7 +580,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     && r.status === "approved" && r.endAt > clock && (admin || !r.pendingExtension)
     && extensionResourceIds(r, s?.bookings ?? [], clock, false, resources).length > 0;
   const canChangePriority = (r: UsageRequest) => admin && r.endAt > clock && !r.pendingExtension &&
-    (r.status === "pending" || (r.status === "approved" && remainingBookings(r).length > 0));
+    (r.status === "pending" || (r.status === "approved" && remainingBookings(r).some(b => !isRoutineBooking(b))));
   function openPriority(r: UsageRequest, resourceId?: string) {
     setToast(null); setDetail(null); setReview(null); setPriorityResourceId(resourceId); setPriorityRequest(r);
   }
@@ -1523,6 +1526,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                       if (resource) setDetail(resource);
                     }}/>}
                     onDetail={setDetail}
+                    onRoutine={(resource, range, summaryRange) => setRoutineEditor({ resourceId: resource.id, range, summaryRange })}
                     onRequest={canApply ? openRequest : undefined}
                     onTimeBlock={admin ? (r, range, block) => openTimeBlock([r.id], block, range) : undefined}
                     onPriority={admin ? b => {
@@ -3110,6 +3114,22 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
         <RequestPriorityForm request={s.requests.find(r => r.id === priorityRequest.id) ?? priorityRequest} bookings={s.bookings} resources={s.resources} groups={s.groups} clock={clock} busy={busy} initialResourceId={priorityResourceId}
           onClose={() => setPriorityRequest(null)} onConfirm={async value => { if (await run({ type: "request.changePriority", id: priorityRequest.id, ...value }, priorityRequest.status === "pending" ? "申请优先级已调整，仍待审批" : "优先级已调整，排期使用权已更新")) setPriorityRequest(null); }} />
       </Modal>}
+      {routineEditor && s && (() => {
+        const assignment = admin ? routineAssignment(s, routineEditor.resourceId, routineEditor.range, clock) : undefined;
+        const history = s.bookings.filter(b => b.resourceId === routineEditor.resourceId && isRoutineBooking(b) &&
+          ["scheduled", "released"].includes(b.status) &&
+          b.startAt < routineEditor.summaryRange.endAt && routineEditor.summaryRange.startAt < b.endAt);
+        return <Modal title="常态使用组" sub={resourceName(routineEditor.resourceId)} onClose={() => setRoutineEditor(null)}>
+          {assignment ? <RoutineAssignmentForm key={assignment.plan?.id ?? assignment.resourceId} assignment={assignment}
+            groups={s.groups} now={clock} busy={busy} onClose={() => setRoutineEditor(null)} onSave={async groupIds => {
+              if (await run({ type: "routine.assign", resourceId: routineEditor.resourceId, range: routineEditor.range,
+                planId: assignment.plan?.id, groupIds }, "常态使用组已调整")) setRoutineEditor(null);
+            }} /> : <><div className="assignment-selected">
+              {history.length ? history.map(b => <p key={b.id}><strong>{groupName(b.groupId)}</strong> · {fmt(b.startAt)} 至 {fmt(b.endAt)}</p>)
+                : <p>该时段无常态分配</p>}
+            </div><div className="modal-footer"><button className="button" onClick={() => setRoutineEditor(null)}>关闭</button></div></>}
+        </Modal>;
+      })()}
       {assignmentRequest && admin && s && (
         <Modal wide title="调整使用组与事项" sub={`${groupName(assignmentRequest.groupId)} · ${assignmentRequest.purpose} · ${fmt(assignmentRequest.startAt)} → ${fmt(assignmentRequest.endAt)}`}
           onClose={() => setAssignmentRequest(null)}>

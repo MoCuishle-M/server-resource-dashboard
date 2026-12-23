@@ -196,6 +196,8 @@ export type WeeklyAllocation = {
   note: string;
 };
 export type WeeklyPlan = {
+  // Bounds where actual routine bookings supersede the original publication snapshot.
+  routineEdits?: (WeeklyPeriod & { resourceId: string })[];
   // Derived before redacting hidden machines from a contact's history.
   hasBlueRoutine?: boolean;
   v3?: WeeklyExcelPlan;
