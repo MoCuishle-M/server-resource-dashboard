@@ -68,6 +68,9 @@ import ResourceTimeBlockForm, { ResourceTimeBlockList } from "./resource-time-bl
 import { currentTimeBlock, overlappingTimeBlocks, timeBlockTitle } from "@/lib/resource-time-blocks";
 import type { ResourceTimeBlock } from "@/lib/types";
 import ListPagination, { useListPagination } from "./list-pagination";
+import AuditDiff from "./audit-diff";
+import { stateViewer, type StatePatch, type StateRevision } from "@/lib/state-patch";
+import { StateSync } from "@/lib/state-sync";
 import type { TimelineRange } from "@/lib/schedule";
 import { resourceSearch } from "@/lib/resource-search";
 import { auditRange, auditTime, filterAudits, type AuditRange } from "@/lib/audit-search";
@@ -378,7 +381,10 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     if (extendRequest && (s.actor.role !== "contact" || extendRequest.groupId !== s.actor.groupId)) setExtendRequest(null);
     if (["resource", "bulk-edit", "import", "clear-schedules"].includes(modal ?? "")) setModal(null);
   }, [stored, detail, review, partialRequest, cancelRequest, modal]);
-  async function refresh(initial = false) {
+  const [sync] = useState(() => new StateSync());
+  async function refresh(initial = false, pendingRead?: number) {
+    if (!demo && sync.writing) return;
+    const sequence = pendingRead ?? sync.startRead();
     try {
       if (demo) {
         if (initial) {
@@ -395,20 +401,39 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
         const r = await fetch("/api/state", { cache: "no-store" });
         const data = (await r.json()) as PublicState & { error?: string };
         if (!r.ok) throw new Error(data.error);
+        if (!sync.receiveFull(sequence, data, Date.now())) return;
         setS(data);
       }
       setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "读取失败");
+      if (demo || sync.isCurrentRead(sequence)) setError(e instanceof Error ? e.message : "读取失败");
     } finally {
-      setLoading(false);
+      if (demo || sync.isCurrentRead(sequence)) setLoading(false);
     }
+  }
+  // An idle page asks for the revision only, and reloads the state when it moves.
+  async function poll() {
+    if (demo || sync.writing) return;
+    if (!sync.confirmed) return refresh();
+    const sequence = sync.startRead();
+    try {
+      const r = await fetch("/api/revision", { cache: "no-store" });
+      if (r.ok) {
+        const decision = sync.receiveRevision(sequence, (await r.json()) as StateRevision, Date.now());
+        if (decision === "replace") setS(null);
+        if (decision !== "ignore") await refresh(false, sequence);
+        return;
+      }
+    } catch {
+      // A periodic full read can still reconcile the page if the probe fails.
+    }
+    if (sync.isCurrentRead(sequence) && sync.fullReadDue(Date.now())) await refresh(false, sequence);
   }
   useEffect(() => {
     refresh(true);
     const t = setInterval(() => {
       setClock(new Date().toISOString());
-      if (!demo) refresh();
+      poll();
     }, 30000);
     return () => clearInterval(t);
   }, [demo]);
@@ -437,13 +462,19 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  async function run(action: Action, message = "操作已保存", onError?: (message: string) => void) {
-    if (!s || busy) return false;
+  async function run(
+    action: Action,
+    message = "操作已保存",
+    onError?: (message: string) => void,
+    optimistic?: (state: PublicState) => PublicState,
+  ) {
+    if (!s || busy || (!demo && !sync.startWrite(s))) return false;
     const dialog = activeDialog();
     setToast(null);
     setBusy(true);
+    if (optimistic && !demo) setS((prev) => (prev ? optimistic(prev) : prev));
     try {
-      let next: PublicState;
+      let next: PublicState | null;
       if (demo) {
         next = {
           ...mutate(stored!, stored!.actor, action),
@@ -456,24 +487,36 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
         const r = await fetch("/api/action", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...action, revision: s.revision }),
+          body: JSON.stringify({ ...action, revision: s.revision, viewer: stateViewer(s.actor) }),
         });
-        const d = (await r.json()) as PublicState & { error?: string };
-        if (!r.ok) throw new Error(d.error);
-        next = d;
+        const d = (await r.json()) as (PublicState | StatePatch) & { error?: string };
+        if (!r.ok) {
+          if (r.status === 401 || r.status === 412) sync.requireFull(true);
+          throw new Error(d.error);
+        }
+        next = sync.receiveWrite(d);
       }
       setS(next);
-      setClock(next.now);
+      if (next) setClock(next.now);
+      else {
+        sync.finishWrite();
+        await refresh();
+      }
       notify(message, "success", dialog);
       return true;
     } catch (e) {
       const message = e instanceof Error ? e.message : "操作失败";
       if (onError) onError(message || "操作失败，请重试");
       else notify(message || "操作失败，请重试", "error", dialog);
-      if (!demo) await refresh();
+      if (!demo) {
+        setS(sync.requireFull());
+        sync.finishWrite();
+        await refresh();
+      }
       return false;
     } finally {
       setBusy(false);
+      if (!demo) sync.finishWrite();
     }
   }
   const actor = s?.actor ?? {
@@ -594,6 +637,8 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
           .toLowerCase()
           .includes(search.toLowerCase())),
   );
+  const requestPageKey = JSON.stringify([requestFilter, groupFilter, search]);
+  const requestPagination = useListPagination(visibleRequests, "requests-page-size-v1", requestPageKey);
   let parsedRows: ReturnType<typeof importRows> = [];
   let parseError = "";
   if (workbook.length || bulkText.trim()) {
@@ -1545,6 +1590,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                         ))}
                       </select>
                     </div>
+                    <ListPagination pagination={requestPagination} label="资源使用申请" />
                     <div className="table-scroll">
                       <table>
                         <thead>
@@ -1558,7 +1604,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                           </tr>
                         </thead>
                         <tbody>
-                          {visibleRequests.map((r) => (
+                          {requestPagination.rows.map((r) => (
                             <tr key={r.id}>
                               <td>
                                 <strong className="task-title">
@@ -1707,6 +1753,9 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                         />
                       )}
                     </div>
+                    {!!visibleRequests.length && (
+                      <ListPagination pagination={requestPagination} label="资源使用申请" bottom />
+                    )}
                   </section>
                 )}
                 {view === "groups" && (
@@ -1943,33 +1992,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                                 <time dateTime={a.at}>{auditTime(a.at)}</time>
                               </div>
                               <p>{a.summary}</p>
-                              {admin && a.before && (
-                                <details>
-                                  <summary>查看变更前后</summary>
-                                  <div className="diff-grid">
-                                    <div>
-                                      <small>变更前</small>
-                                      <pre>
-                                        {JSON.stringify(
-                                          JSON.parse(a.before),
-                                          null,
-                                          2,
-                                        )}
-                                      </pre>
-                                    </div>
-                                    <div>
-                                      <small>变更后</small>
-                                      <pre>
-                                        {JSON.stringify(
-                                          JSON.parse(a.after),
-                                          null,
-                                          2,
-                                        )}
-                                      </pre>
-                                    </div>
-                                  </div>
-                                </details>
-                              )}
+                              {admin && (a.detail ?? !!a.before) && <AuditDiff audit={a} />}
                             </div>
                           </article>
                         ))}

@@ -113,6 +113,8 @@ export function canStartMeeting(s: State, p: WeeklyPlan, now: string) {
     !s.weeklyDemands.some((d) => d.planId === p.id) && !s.requests.some((q) => q.weeklyPlanId === p.id);
 }
 
+// The tags a multi-machine task can carry. The form and the server share this list.
+export const taskTags = ["开箱", "过点", "客户"] as const;
 export const meetingGroups = (s: State) => s.groups.filter((g) => g.id !== PLATFORM_GROUP_ID);
 export const hours = (slot: { startAt: string; endAt: string }) =>
   (Date.parse(slot.endAt) - Date.parse(slot.startAt)) / 3600000;

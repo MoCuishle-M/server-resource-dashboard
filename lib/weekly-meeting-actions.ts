@@ -18,6 +18,7 @@ import {
   priorRoutine,
   rackOf,
   physicalRackKey,
+  taskTags,
 } from "./weekly-meeting";
 import { publishMulti, publishRoutine } from "./weekly-publication";
 
@@ -230,7 +231,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           if (poolId !== "blue-a5") d.poolId = poolId;
           d.operator = { name: text(v.operator?.name, "使用人", 80) };
           d.taskTags = list(v.taskTags ?? [], "任务标签");
-          if (d.taskTags.some((t) => !["开箱", "过点"].includes(t))) fail("任务标签无效");
+          if (d.taskTags.some((t) => !(taskTags as readonly string[]).includes(t))) fail("任务标签无效");
           d.high = !!old?.high;
           if (old?.manualResourceIds) {
             if (old.desired !== desired || old.slotIds.join() !== slotIds.join())

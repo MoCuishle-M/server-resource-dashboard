@@ -385,7 +385,12 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
     onDirty(canEdit && (!!edit || dirty));
     return () => onDirty(false);
   }, [edit, dirty, canEdit, onDirty]);
-  const action = (name: string, data: Record<string, unknown>, message?: string) =>
+  const action = (
+    name: string,
+    data: Record<string, unknown>,
+    message?: string,
+    optimistic?: (state: PublicState) => PublicState,
+  ) =>
     run(
       {
         type: "weekly.meeting." + name,
@@ -395,7 +400,33 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         ...data,
       },
       message,
+      undefined,
+      optimistic,
     );
+  // The board, machine hours and assignments are all derived from this flag in
+  // the browser, so setting it locally redraws the slot the way the server will.
+  const withHigh = (demandId: string, high: boolean) => (state: PublicState): PublicState => ({
+    ...state,
+    weeklyPlans: state.weeklyPlans.map((plan) =>
+      plan.id !== p.id || !plan.v2
+        ? plan
+        : {
+            ...plan,
+            v2: {
+              ...plan.v2,
+              sections: {
+                ...plan.v2.sections,
+                [part]: {
+                  ...plan.v2.sections[part],
+                  demands: plan.v2.sections[part].demands.map((d) =>
+                    d.id === demandId ? { ...d, high } : d,
+                  ),
+                },
+              },
+            },
+          },
+    ),
+  });
   function adjust(d: WorkspaceDemand, updates: object) {
     setError("");
     return action("adjust", { items: [{ id: d.id, ...updates }] });
@@ -500,7 +531,10 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
       aria-label={"高优 " + d.title}
       title={negotiate && !d.publishedAt ? (d.high ? "取消高优" : "设为高优") : d.high ? "高优" : "普通"}
       disabled={!!d.publishedAt || !negotiate || busy}
-      onClick={() => adjust(d, { high: !d.high })}
+      onClick={() => {
+        setError("");
+        return action("adjust", { items: [{ id: d.id, high: !d.high }] }, undefined, withHigh(d.id, !d.high));
+      }}
     >
       <Star size={17} fill={d.high ? "currentColor" : "none"} />
     </button>
@@ -856,6 +890,17 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                                 const waiting = !d.publishedAt && !result.assignments.has(d.id);
                                 const label = d.publishedAt ? publishedGroups(d) : names(d.groupId);
                                 const stateLabel = (d.high ? " 高优" : "") + (waiting ? " 待协调" : "");
+                                const count = d.publishedAt ? publishedCount(d.id, slot) : (d.negotiated ?? d.desired);
+                                // The card clips long titles, so hovering shows the whole task.
+                                const preview = [
+                                  label + " · " + count + unit + stateLabel,
+                                  d.title,
+                                  slotLabel(slot),
+                                  d.operator?.name && "使用人 " + d.operator.name,
+                                  d.taskTags?.length && d.taskTags.join("、"),
+                                ]
+                                  .filter(Boolean)
+                                  .join("\n");
                                 return (
                                   <button
                                     key={d.id}
@@ -869,7 +914,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                                     }
                                     draggable={active}
                                     aria-label={label + " " + d.title + " " + slotLabel(slot) + stateLabel}
-                                    title={waiting ? "待协调" : undefined}
+                                    title={preview}
                                     aria-haspopup="dialog"
                                     aria-keyshortcuts={active ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
                                     onKeyDown={(e) => {
@@ -904,7 +949,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                                         <GripVertical size={12} />
                                       ) : null}
                                       <span>{label}</span>
-                                      <b>{d.publishedAt ? publishedCount(d.id, slot) : (d.negotiated ?? d.desired)}</b>
+                                      <b>{count}</b>
                                     </span>
                                     <span className="wm-chip-title">{d.title}</span>
                                   </button>

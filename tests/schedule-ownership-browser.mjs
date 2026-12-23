@@ -4,12 +4,12 @@ import { chromium, expect } from "playwright/test";
 
 const bundled = await build({
   stdin: {
-    contents: 'export { demoState, demoAdmin } from "./lib/demo"; export { mutate, serializePublic } from "./lib/domain";',
+    contents: 'export { demoState, demoAdmin } from "./lib/demo"; export { mutate, serializePublic } from "./lib/domain"; export { statePatch, stateViewer } from "./lib/state-patch";',
     resolveDir: process.cwd(),
   },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { demoState, demoAdmin, mutate, serializePublic } = await import(
+const { demoState, demoAdmin, mutate, serializePublic, statePatch, stateViewer } = await import(
   "data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"),
 );
 const now = "2026-12-13T01:00:00.000Z";
@@ -44,13 +44,15 @@ try {
   const publicState = () => serializePublic(state, demoAdmin, now, true);
   await page.route("**/api/state", route => route.fulfill({ json: publicState() }));
   await page.route("**/api/npu-live/fleet", route => route.fulfill({ json: [] }));
+  await page.route("**/api/revision", route => route.fulfill({ json: { revision: state.revision, viewer: stateViewer(demoAdmin), now } }));
   await page.route("**/api/action", route => {
     const action = route.request().postDataJSON();
     if (action.type === "request.create") {
       assert.equal(action.priority, "high");
     }
+    const before = publicState();
     state = mutate(state, demoAdmin, action, now);
-    return route.fulfill({ json: publicState() });
+    return route.fulfill({ json: statePatch(before, publicState()) });
   });
   await page.goto(process.env.BASE_URL ?? "http://127.0.0.1:5173");
   await page.getByRole("button", { name: "使用排期", exact: true }).click();
