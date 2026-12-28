@@ -9,8 +9,8 @@ export function isUsageScope(value: string): value is UsageScope {
   return value === "exclusive" || value === "shared-workday" || value === "shared-all";
 }
 
-export function routineUsageBooking(requests: readonly UsageRequest[]) {
-  const classify = bookingClassifier(requests);
+export function routineUsageBooking(requests: readonly UsageRequest[], resources: readonly Resource[] = []) {
+  const classify = bookingClassifier(requests, resources);
   return (booking: Booking) => classify(booking).weeklyUse === "regular";
 }
 

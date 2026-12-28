@@ -23,6 +23,37 @@
 .weekly-intake-content p {
   margin-block: 4px;
 }
+.intake-close-hint {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #fff4df;
+  color: #663d10;
+}
+.intake-close-hint p {
+  flex: 1 1 260px;
+  overflow-wrap: anywhere;
+}
+.intake-close-hint .text-button {
+  flex-shrink: 0;
+  color: inherit;
+  text-decoration: underline;
+}
+.intake-day-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 8px 12px;
+  border-block: 1px solid var(--line);
+  background: #f5f7fa;
+  font-variant-numeric: tabular-nums;
+}
 .weekly-intake .weekly-grid td {
   vertical-align: top;
 }

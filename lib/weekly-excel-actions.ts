@@ -29,6 +29,11 @@ const intakeSetup = z.object({
   resources: z.array(id).max(500),
   cards: z.record(z.number().int().min(1).max(128)).default({}),
 });
+const blueIntakeSetup = z.object({
+  allDay: z.array(id).max(500), flexible: z.array(id).max(500),
+  cards: z.record(z.number().int().min(1).max(128)),
+  assignments: z.array(z.object({ resourceId: id, groupId: id })).max(1000),
+});
 const decisionInput = z.array(z.object({ demandId: id, reason: note })).max(2000);
 const rowInput = z.object({
   kind: z.enum(["regular", "day", "multi"]), resourceId: id, groupId: id, demandId: id.or(z.literal("")),
@@ -53,6 +58,7 @@ export function publicWeeklyExcel(w: WeeklyExcelPlan, actor: Actor, hidden = new
       const pool = w.pools[id];
       return pool ? [[id, { ...pool, cards: {},
         regularResourceIds: pool.regularResourceIds?.filter(id => !hidden.has(id)),
+        allDayResourceIds: pool.allDayResourceIds?.filter(id => !hidden.has(id)),
         multiResourceIds: pool.multiResourceIds?.filter(id => !hidden.has(id)),
       }]] : [];
     })),
@@ -111,11 +117,48 @@ export function applyWeeklyExcelAction(s: State, actor: Actor, action: Action, n
   const changeInput = () => { w.inputVersion++; delete w.draft; };
 
   switch (action.type) {
+    case "weekly.v3.intakeBlueSetup": {
+      needAdmin(); collecting();
+      if (w.workflow !== "intake") fail("请通过原周计划编辑服务器范围");
+      const data = read(blueIntakeSetup, action.setup, "蓝区 A5 占用方式、使用组或卡数格式不正确");
+      const allDay = new Set(data.allDay), flexible = new Set(data.flexible);
+      const selected = new Set([...allDay, ...flexible]);
+      if (selected.size !== allDay.size + flexible.size) fail("每台蓝区 A5 机器只能设置一种占用方式");
+      const available = s.resources.filter(r => selected.has(r.id) && intakePoolOf(r) === "blue-a5" && r.status === "available");
+      if (available.length !== selected.size) fail("请选择可用的蓝区 A5 服务器");
+      if (!flexible.size && w.demands.some(d => d.poolId === "blue-a5")) fail("蓝区 A5 已有诉求，请保留白天分组 / 多机机器或先撤回诉求");
+      if ([...flexible].some(id => !data.cards[id]) || Object.keys(data.cards).some(id => !flexible.has(id))) {
+        fail("请为白天分组 / 多机机器确认卡数");
+      }
+      const groups = new Map<string, Set<string>>();
+      for (const { resourceId, groupId } of data.assignments) {
+        const assigned = groups.get(resourceId) ?? new Set<string>();
+        if (!allDay.has(resourceId) || !s.groups.some(g => g.id === groupId) || assigned.has(groupId) || assigned.size >= 2) {
+          fail("全天常态分配须使用有效机器和使用组，同一台最多两组");
+        }
+        assigned.add(groupId);
+        groups.set(resourceId, assigned);
+      }
+      const unassigned = available.find(r => allDay.has(r.id) && !groups.has(r.id));
+      if (unassigned) fail(`请为 ${unassigned.name} 选择全天常态使用组`);
+      if (selected.size) {
+        w.pools["blue-a5"] = {
+          regularRack: "", flexibleRacks: [], extraWindows: [],
+          regularResourceIds: [...flexible], multiResourceIds: [...flexible], allDayResourceIds: [...allDay], cards: data.cards,
+        };
+      } else {
+        delete w.pools["blue-a5"];
+      }
+      w.regular = data.assignments.map(a => ({ ...a, kind: "regular", demandId: "", startAt: "", endAt: "" }));
+      changeInput();
+      break;
+    }
     case "weekly.v3.intakeSetup": {
       needAdmin(); collecting();
       if (w.workflow !== "intake") fail("请通过原周计划编辑服务器范围");
       const data = read(intakeSetup, action.setup, "服务器范围或卡数格式不正确");
       const pool = data.poolId, regular = data.kind === "day", ids = new Set(data.resources);
+      if (pool === "blue-a5" && w.pools[pool]?.allDayResourceIds) fail("请在蓝区 A5 占用方式中统一设置机器");
       if (!intakePool(pool) || regular && pool !== "blue-a5") fail("请选择支持的排期类别");
       const available = s.resources.filter(r => ids.has(r.id) && intakePoolOf(r) === pool && r.status === "available");
       if (available.length !== ids.size) fail("请选择该资源池中可用的服务器");

@@ -102,6 +102,43 @@ test("intake keeps concurrent demands separate and publishes official multi-mach
   assert.equal(serializePublic(s, contact("g1"), now, true).weeklyPlans[0].v3?.summary?.multi.length, 3);
 });
 
+test("Blue A5 intake keeps all-day machines out of day quantities and multi bookings", async () => {
+  let s = fixture().state();
+  s.weeklyPlans = [];
+  const allDay = "r-0-0", flexible = "r-0-1";
+  s.resources.find(r => r.id === flexible)!.rack = s.resources.find(r => r.id === allDay)!.rack;
+  const run = (type: string, fields = {}, actor = admin) => {
+    s = mutate(s, actor, { type: `weekly.v3.${type}`, planId: s.weeklyPlans[0]?.id, ...fields }, now);
+  };
+  run("create", { weekStart: week, workflow: "intake" });
+  const setup = { allDay: [allDay], flexible: [flexible], cards: { [flexible]: 8 }, assignments: [{ resourceId: allDay, groupId: "g1" }] };
+  assert.throws(() => run("intakeBlueSetup", { setup: { ...setup, flexible: [allDay] } }), /只能设置一种/);
+  assert.throws(() => run("intakeBlueSetup", { setup: { ...setup, assignments: [] } }), /全天常态使用组/);
+  run("intakeBlueSetup", { setup });
+  run("demand", { demand: { kind: "day", poolId: "blue-a5", quantity: 1, purpose: "白天开发" } }, contact("g2"));
+  run("demand", { demand: { kind: "multi", poolId: "blue-a5", quantity: 8, user: "测试人", purpose: "夜间任务", slotIds: ["0-21"] } }, contact("g3"));
+  const [day, multi] = s.weeklyPlans[0].v3!.demands;
+  run("review", { demandId: day.id, actual: 1 });
+  run("close");
+  const p = s.weeklyPlans[0];
+  const book = await makeWeeklyExcelWorkbook(s, p, now);
+  assert.equal(book.getWorksheet("分配明细")!.getCell("B2").value, allDay);
+  const dayRow: WeeklyExcelRow = { kind: "regular", resourceId: flexible, groupId: day.groupId, demandId: day.id, startAt: "", endAt: "" };
+  const multiRow: WeeklyExcelRow = { kind: "multi", resourceId: flexible, groupId: multi.groupId, demandId: multi.id,
+    startAt: "2030-01-07 21:00", endAt: "2030-01-07 23:00" };
+  const fixed = p.v3!.regular;
+  assert.match(validateIntakeWorkbook(s, p, [dayRow, multiRow], now).issues.join(), /缺少已配置的全天常态分配/);
+  assert.match(validateIntakeWorkbook(s, p, [...fixed, dayRow, { ...multiRow, resourceId: allDay }], now).issues.join(), /未参与该类排期/);
+  assert.deepEqual(validateIntakeWorkbook(s, p, [...fixed, multiRow], now).gaps.map(g => g.id), [day.id]);
+  const rows = [...fixed, dayRow, multiRow];
+  assert.deepEqual(validateIntakeWorkbook(s, p, rows, now).issues, []);
+  run("import", { workbook: { planId: p.id, inputVersion: p.v3!.inputVersion, windowRulesVersion: currentWeeklyWindowRules, rows, decisions: [] } });
+  run("publish", { draftId: s.weeklyPlans[0].v3!.draft!.id });
+  const { startAt, endAt } = weeklyExcelRange(week);
+  assert.deepEqual(s.bookings.filter(b => b.resourceId === allDay).map(b => [b.startAt, b.endAt]), [[startAt, endAt]]);
+  assert.deepEqual(activeBookings(s, "2030-01-07T13:00:00.000Z").filter(b => b.resourceId === flexible).map(b => b.groupId), ["g3"]);
+});
+
 test("new Monday lunch can override the preceding Excel week's routine without changing its 14:00 handover", () => {
   const legacy = fixture();
   legacy.run("close");

@@ -1,4 +1,11 @@
 @import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap");
+.intake-blue-setup .intake-racks details { min-width: 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.intake-blue-setup summary { cursor: pointer; }
+.intake-rack-shortcuts, .intake-blue-machines { margin-top: 10px; }
+.intake-blue-machines { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.intake-blue-machine { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+.intake-blue-machine .field { min-width: 0; overflow-wrap: anywhere; }
+.intake-blue-machine select { width: 100%; min-width: 0; }
 .weekly-workspace { display: grid; gap: 22px; min-width: 0; }
 .weekly-excel > .panel { padding: 22px; }
 .weekly-excel-create { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }

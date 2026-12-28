@@ -144,6 +144,19 @@ export function meetingPool(s: State, p: WeeklyPlan) {
 }
 export const reservedRackIds = (p: WeeklyPlan) =>
   [...new Set((p.v2?.meeting?.reservedRacks ?? []).map(rack => normalizeRackId(rack)))];
+
+// Compare only the fields edited by the scope form, independent of list order.
+export function meetingScopeSnapshot(p: WeeklyPlan) {
+  const green = (p.v2?.meeting?.green ?? []).map(m => [m.resourceId, m.poolId, m.cards]);
+  return JSON.stringify({
+    planId: p.id,
+    resourceIds: [...(p.resourceIds ?? [])].sort(),
+    groups: [...(p.v2?.participantGroupIds ?? [])].sort(),
+    reservedRacks: reservedRackIds(p).sort(),
+    green: green.sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  });
+}
+
 export const isReserved = (p: WeeklyPlan, r: Resource) =>
   !!p.resourceIds?.includes(r.id) && reservedRackIds(p).some(key => key === physicalRackKey(r) || key === rackOf(r));
 export const enabledReservedRacks = (s: State, p: WeeklyPlan) =>

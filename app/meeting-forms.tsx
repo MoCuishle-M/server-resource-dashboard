@@ -5,7 +5,7 @@ import { FeedbackContext, OperationFeedback } from "./operation-feedback";
 import { shiftDate } from "@/lib/schedule";
 import { blueA5, chinaStamp } from "@/lib/weekly-workspace";
 import { rackDisplayName, rackEnabled } from "@/lib/resource-policy";
-import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, physicalRackKey, meetingRackLabel, isReserved, taskTags, priorRoutine } from "@/lib/weekly-meeting";
+import { consecutive, duration, editRoutineShares, isCoordinatingWeek, meetingGroups, meetingBounds, machineLabel, meetingRoutine, poolSlots, rackOf, physicalRackKey, meetingRackLabel, isReserved, taskTags, priorRoutine, meetingScopeSnapshot } from "@/lib/weekly-meeting";
 import { intakePoolOf } from "@/lib/weekly-intake";
 import { inferredWeeklyCards, rackKey, weeklyPools } from "@/lib/weekly-excel-plan";
 import type { Action, GreenMachine, MeetingPool, PublicState, WeeklyPlan, WeeklySlot, WorkspaceDemand } from "@/lib/types";
@@ -103,7 +103,9 @@ export function Setup({
   const editing = plan?.v2 ? plan : undefined;
   const prev = editing ?? history[0];
   const priorBlue = editing ?? history.find(p => p.resourceIds?.length);
-  const [editRevision] = useState(s.revision);
+  const [editBase] = useState(() => editing
+    ? { scopeSnapshot: meetingScopeSnapshot(editing) }
+    : { editRevision: s.revision });
   const pool = s.resources.filter(r => blueA5(r) && rackEnabled(r, s.settings));
   const greenOptions = s.resources.flatMap(r => {
     const poolId = intakePoolOf(r);
@@ -193,7 +195,7 @@ export function Setup({
           void save({
             type: plan?.v3 ? "weekly.meeting.start" : plan ? "weekly.meeting.config" : "weekly.meeting.create",
             planId: plan?.id,
-            editRevision,
+            ...editBase,
             section: "multi",
             weekStart: date,
             groups,

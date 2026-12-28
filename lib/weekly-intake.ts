@@ -3,9 +3,9 @@ import { shiftDate } from "./schedule";
 import type { Booking, Resource, State, WeeklyExcelDemand, WeeklyExcelRow, WeeklyPeriod, WeeklyPlan, WeeklyPoolId } from "./types";
 import {
   mergeWeeklyPeriods, parseWeeklyExcelTime, previousRegularBookings,
-  weeklyBlockers, weeklyExcelRange, type WeeklyExcelValidation,
+  weeklyBlockers, weeklyExcelRange, weeklyFlexibleRange, type WeeklyExcelValidation,
 } from "./weekly-excel-plan";
-import { chinaStamp, overlaps } from "./weekly-workspace";
+import { chinaStamp, overlaps, subtractRanges } from "./weekly-workspace";
 
 export const intakePools = ["blue-a5", "green-a3-bare", "green-a3-lingshu"] as const;
 export const intakePool = (id: WeeklyPoolId) => intakePools.some(pool => pool === id);
@@ -39,9 +39,9 @@ export function intakeSlots(week: string, blue: boolean) {
   });
 }
 
-export function intakeMachines(s: Pick<State, "resources">, p: WeeklyPlan, id: WeeklyPoolId, kind: "regular" | "multi") {
+export function intakeMachines(s: Pick<State, "resources">, p: WeeklyPlan, id: WeeklyPoolId, kind: "regular" | "multi" | "all-day") {
   const pool = p.v3?.pools[id];
-  const ids = new Set(kind === "regular" ? pool?.regularResourceIds : pool?.multiResourceIds);
+  const ids = new Set(kind === "regular" ? pool?.regularResourceIds : kind === "multi" ? pool?.multiResourceIds : pool?.allDayResourceIds);
   return s.resources.filter(r => ids.has(r.id) && intakePoolOf(r) === id);
 }
 
@@ -62,9 +62,11 @@ export function effectiveWeeklyIntervals(resource: Resource, booking: Booking, p
     .filter(piece => !piece.blockedBy.length && !piece.blockedByTimeBlocks.length);
 }
 
-export function intakePreviousGroups(s: Pick<State, "resources" | "bookings" | "requests">, p: WeeklyPlan) {
+export function intakePreviousGroups(s: Pick<State, "resources" | "bookings" | "requests">, p: WeeklyPlan, candidates = [
+  ...intakeMachines(s, p, "blue-a5", "regular"), ...intakeMachines(s, p, "blue-a5", "all-day"),
+]) {
   const range = weeklyExcelRange(shiftDate(p.weekStart, -7));
-  const resources = new Map(intakeMachines(s, p, "blue-a5", "regular").map(r => [r.id, r]));
+  const resources = new Map(candidates.map(r => [r.id, r]));
   const previous = new Map<string, Set<string>>();
   for (const booking of intakePriorRoutine(s, p)) {
     const resource = resources.get(booking.resourceId);
@@ -77,18 +79,27 @@ export function intakePreviousGroups(s: Pick<State, "resources" | "bookings" | "
 }
 
 export function validateIntakeWorkbook(
-  s: Pick<State, "resources" | "bookings" | "requests" | "groups">, p: WeeklyPlan, rows: WeeklyExcelRow[], now: string,
+  s: Pick<State, "resources" | "bookings" | "requests" | "groups" | "weeklyPlans">, p: WeeklyPlan, rows: WeeklyExcelRow[], now: string,
 ): WeeklyExcelValidation {
   const w = p.v3!;
   const issues = new Set<string>(), gaps: WeeklyExcelValidation["gaps"] = [], segments: WeeklyExcelValidation["segments"] = [];
   const range = weeklyExcelRange(p.weekStart);
   const selected = new Map(intakePools.map(pool => [pool, new Set(intakeMachines(s, p, pool, "multi").map(r => r.id))]));
   const regularIds = new Set(intakeMachines(s, p, "blue-a5", "regular").map(r => r.id));
+  const allDayIds = new Set(w.pools["blue-a5"]?.allDayResourceIds);
+  const hasModes = w.pools["blue-a5"]?.allDayResourceIds !== undefined;
+  const dayPeriods = hasModes ? subtractRanges({ startAt: range.startAt, endAt: weeklyFlexibleRange(p).endAt }, intakeSlots(p.weekStart, true)) : [range];
+  const key = (row: Pick<WeeklyExcelRow, "resourceId" | "groupId">) => JSON.stringify([row.resourceId, row.groupId]);
+  const fixedRows = w.regular.filter(row => allDayIds.has(row.resourceId));
+  const fixedKeys = new Set(fixedRows.map(key)), missingFixed = new Set(fixedKeys);
   const resources = new Map(s.resources.map(r => [r.id, r]));
   const demands = new Map(w.demands.map(d => [d.id, d]));
   const groupNames = new Map(s.groups.map(g => [g.id, g.name]));
+  const priorAllDay = new Map(s.weeklyPlans.filter(plan => plan.weekStart < p.weekStart && plan.v3?.pools["blue-a5"]?.allDayResourceIds)
+    .map(plan => [plan.id, new Set(plan.v3!.pools["blue-a5"]!.allDayResourceIds)]));
+  const ownerPlan = new Map(s.requests.map(q => [q.id, q.weeklyPlanId]));
   const prior = intakePriorRoutine(s, p).filter(b => b.status === "scheduled" && b.priority === "normal"
-    && b.startAt < range.startAt && b.endAt <= range.startAt);
+    && b.startAt < range.startAt && b.endAt <= range.startAt && !priorAllDay.get(ownerPlan.get(b.requestId) ?? "")?.has(b.resourceId));
   const priorIds = new Set(prior.map(b => b.id));
   const perDemand = new Map<string, typeof segments>();
   const perMachine = new Map<string, typeof segments>();
@@ -97,12 +108,14 @@ export function validateIntakeWorkbook(
     const resource = resources.get(row.resourceId), poolId = resource && intakePoolOf(resource);
     const demand = demands.get(row.demandId);
     const regular = row.kind === "regular";
-    if (!resource || !poolId || !(regular ? regularIds.has(resource.id) : row.kind === "multi" && selected.get(poolId)?.has(resource.id))) {
+    const fixed = allDayIds.has(row.resourceId);
+    if (!resource || !poolId || !(regular ? fixed && poolId === "blue-a5" || regularIds.has(resource.id)
+      : !fixed && row.kind === "multi" && selected.get(poolId)?.has(resource.id))) {
       issues.add(`${label}：服务器未参与该类排期`);
       continue;
     }
-    if (!demand || demand.poolId !== poolId || demand.groupId !== row.groupId || !groupNames.has(row.groupId)
-      || demand.kind !== (regular ? "day" : "multi")) {
+    if (fixed ? !!row.demandId || !fixedKeys.has(key(row)) || !groupNames.has(row.groupId)
+      : !demand || demand.poolId !== poolId || demand.groupId !== row.groupId || !groupNames.has(row.groupId) || demand.kind !== (regular ? "day" : "multi")) {
       issues.add(`${label}：需求编号、服务器、分配类型或使用组不匹配`);
       continue;
     }
@@ -113,7 +126,7 @@ export function validateIntakeWorkbook(
         continue;
       }
     } else {
-      const allowed = mergeWeeklyPeriods(intakeSlots(p.weekStart, poolId === "blue-a5").filter(slot => demand.slotIds?.includes(slot.id)));
+      const allowed = mergeWeeklyPeriods(intakeSlots(p.weekStart, poolId === "blue-a5").filter(slot => demand?.slotIds?.includes(slot.id)));
       const startAt = parseWeeklyExcelTime(row.startAt), endAt = parseWeeklyExcelTime(row.endAt);
       if (!startAt || startAt >= endAt || !allowed.some(slot => slot.startAt <= startAt && endAt <= slot.endAt)) {
         issues.add(`${label}：多机起止时间须在该需求选择的时段内`);
@@ -129,7 +142,8 @@ export function validateIntakeWorkbook(
       }
       period = { startAt, endAt };
     }
-    if (weeklyBlockers(s, resource, period, now, regular ? undefined : priorIds).length) {
+    const coverage = regular && !fixed ? dayPeriods : [period];
+    if (coverage.some(span => weeklyBlockers(s, resource, span, now, regular ? undefined : priorIds).length)) {
       issues.add(`${label}：${resource.name} 在排期内已有预约、维护或不可用`);
     }
     const segment = { ...row, ...period, demand };
@@ -143,10 +157,17 @@ export function validateIntakeWorkbook(
     }
     peers.push(segment);
     perMachine.set(resource.id, peers);
-    const allocations = perDemand.get(demand.id) ?? [];
-    allocations.push(segment);
-    perDemand.set(demand.id, allocations);
+    if (demand) {
+      const allocations = perDemand.get(demand.id) ?? [];
+      allocations.push(segment);
+      perDemand.set(demand.id, allocations);
+    } else {
+      missingFixed.delete(key(row));
+    }
     segments.push(segment);
+  }
+  for (const row of fixedRows) {
+    if (missingFixed.has(key(row))) issues.add(`${resources.get(row.resourceId)?.name ?? row.resourceId}：缺少已配置的全天常态分配`);
   }
   for (const d of w.demands) {
     const label = `${groupNames.get(d.groupId) ?? d.groupId} · ${d.purpose}`;
@@ -167,10 +188,12 @@ export function validateIntakeWorkbook(
       }
     }
   }
-  return { issues: [...issues], gaps, segments: segments.map(row => ({
-    ...row, sharedRoutine: row.kind === "regular" && perMachine.get(row.resourceId)!.filter(peer => peer.kind === "regular").length === 2,
-    weeklyExclusive: row.kind === "regular" && perMachine.get(row.resourceId)!.filter(peer => peer.kind === "regular").length === 1,
-  })) };
+  return { issues: [...issues], gaps, segments: segments.flatMap(row => {
+    if (row.kind !== "regular") return [row];
+    const groupCount = perMachine.get(row.resourceId)!.filter(peer => peer.kind === "regular").length;
+    const coverage = allDayIds.has(row.resourceId) ? [range] : dayPeriods;
+    return coverage.map(span => ({ ...row, ...span, sharedRoutine: groupCount === 2, weeklyExclusive: groupCount === 1 }));
+  }) };
 }
 
 export function intakeScheduleSummary(s: Pick<State, "resources" | "bookings" | "requests">, p: WeeklyPlan) {

@@ -10,7 +10,7 @@ import { calendarRange, customRange, isDedicatedBooking, layoutBookings, layoutG
 import type { Actor, Booking, Group, Resource, ResourceTimeBlock, UsageRequest, WeeklyPlan } from "@/lib/types";
 import { availableMoveTarget, compatibleMoveTarget, movableBooking, previewScheduleMoves, type ScheduleMove } from "@/lib/schedule-move";
 import { compactRacks } from "@/lib/compact-racks";
-import { timeBlockTitle } from "@/lib/resource-time-blocks";
+import { matchesGroupEmergency, timeBlockDisplayTitle, timeBlockTitle } from "@/lib/resource-time-blocks";
 import { scheduleNoteDisplay, scheduleNotes } from "@/lib/schedule-notes";
 import { bookingAvailability, priorityLabel } from "@/lib/priority";
 import { routinePlanRange } from "@/lib/routine-assignment";
@@ -104,7 +104,8 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
   const [reviewMoves, setReviewMoves] = useState(false);
   const dragged = useRef<{ ids: string[]; anchor: string } | null>(null);
   const editing = !!moveContext && moveRevision !== undefined;
-  const group = !editing && groups.some(g => g.id === selectedGroup) ? selectedGroup : "";
+  const selectedTeam = editing ? undefined : groups.find(g => g.id === selectedGroup);
+  const group = selectedTeam?.id ?? "";
   const sourceBookings = new Map(bookings.map(b => [b.id, b]));
   const requestById = useMemo(() => new Map(moveContext?.requests.map(request => [request.id, request])), [moveContext?.requests]);
   const pending = new Map(moves.map(move => [move.bookingId, move.resourceId]));
@@ -320,7 +321,8 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
         elevated: bars.filter(({ booking }) => isDedicatedBooking(booking)),
       };
     })
-    .filter(row => !group || row.regular.has(group) || row.routineMatch || row.elevated.length > 0);
+    .filter(row => !selectedTeam || row.regular.has(group) || row.routineMatch || row.elevated.length > 0
+      || row.blocks.bars.some(({ booking }) => matchesGroupEmergency(booking, selectedTeam)));
   const sortedResourceRows = resourceRows.sort((a, b) => {
     const x = a.resource;
     const y = b.resource;
@@ -511,8 +513,9 @@ export default function ScheduleTimeline({ resources, bookings, groups, remember
               </button>;
             })}
             {blocks.bars.map(({ booking: block, lane, left, width, continuesBefore, continuesAfter }) => {
-              const label = `${timeBlockTitle(block)} · ${fullTime(block.startAt)} — ${fullTime(block.endAt)} · 预约使用权暂停，原排期保留`;
-              return <button key={block.id} className={`booking-chip timeline-booking timeline-time-block time-block-${block.kind}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} aria-label={label} title={`${label}${onTimeBlock && block.endAt > now ? "\n点击编辑时段标记" : ""}`} onClick={() => onTimeBlock && block.endAt > now ? onTimeBlock(r, undefined, block) : onDetail(r)}><span className="timeline-summary">{continuesBefore ? "‹ " : ""}<strong>{timeBlockTitle(block)}</strong>{continuesAfter ? " ›" : ""}</span></button>;
+              const title = timeBlockDisplayTitle(block, groups);
+              const label = `${title} · ${fullTime(block.startAt)} — ${fullTime(block.endAt)} · 预约使用权暂停，原排期保留`;
+              return <button key={block.id} className={`booking-chip timeline-booking timeline-time-block time-block-${block.kind}`} style={{ left: `${left}%`, width: `${width}%`, top: `calc(${lane} * var(--timeline-lane-height) + 6px)` }} aria-label={label} title={`${label}${onTimeBlock && block.endAt > now ? "\n点击编辑时段标记" : ""}`} onClick={() => onTimeBlock && block.endAt > now ? onTimeBlock(r, undefined, block) : onDetail(r)}><span className="timeline-summary">{continuesBefore ? "‹ " : ""}<strong>{title}</strong>{continuesAfter ? " ›" : ""}</span></button>;
             })}
             {elevated.map(({ booking: b, lane, left, width, continuesBefore, continuesAfter }) => {
               const { label: bookingLabel, status, isBlocked } = bookingText(b, r);

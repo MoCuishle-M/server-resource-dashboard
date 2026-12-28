@@ -65,7 +65,7 @@ import ScheduleTimeline from "./schedule-timeline";
 import NpuLiveOverview, { NpuFleetOverview } from "./npu-live-overview";
 import NpuUsage from "./npu-usage";
 import ResourceTimeBlockForm, { ResourceTimeBlockList } from "./resource-time-block-form";
-import { currentTimeBlock, overlappingTimeBlocks, timeBlockTitle } from "@/lib/resource-time-blocks";
+import { currentTimeBlock, overlappingTimeBlocks, timeBlockDisplayTitle, timeBlockTitle } from "@/lib/resource-time-blocks";
 import type { ResourceTimeBlock } from "@/lib/types";
 import ListPagination, { useListPagination } from "./list-pagination";
 import AuditDiff from "./audit-diff";
@@ -872,10 +872,10 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                         : "空闲"}
                   </Badge>
                   {r.status === "fault" && <small className="fault-description" title={r.faultDescription}>{r.faultDescription}</small>}
-                  {block && <small className="fault-description" title={timeBlockTitle(block)}>{timeBlockTitle(block)}</small>}
+                  {block && <small className="fault-description" title={timeBlockDisplayTitle(block, s?.groups ?? [])}>{timeBlockDisplayTitle(block, s?.groups ?? [])}</small>}
                 </td>
                 <td>
-                  {block ? <span title={timeBlockTitle(block)}>{block.label || "正在升级"}</span> : b ? (
+                  {block ? <span title={timeBlockDisplayTitle(block, s?.groups ?? [])}>{block.label || "正在升级"}</span> : b ? (
                     <>
                       <span
                         className="group-label"
@@ -2025,11 +2025,11 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
         </main>
       </div>
       {timeBlockEditor && admin && s && <Modal wide title={timeBlockEditor.block ? "编辑时段标记" : "新增时段标记"} onClose={() => setTimeBlockEditor(null)}>
-        <ResourceTimeBlockForm resources={resources.filter(r => timeBlockEditor.ids.includes(r.id))} bookings={s.bookings} groups={s.groups} now={clock} block={timeBlockEditor.block} initialRange={timeBlockEditor.range} busy={busy} onClose={() => setTimeBlockEditor(null)} onSave={a => run(a, "时段标记已保存，原预约保留")} />
+        <ResourceTimeBlockForm inventory={resources} resources={resources.filter(r => timeBlockEditor.ids.includes(r.id))} bookings={s.bookings} groups={s.groups} now={clock} block={timeBlockEditor.block} initialRange={timeBlockEditor.range} busy={busy} onClose={() => setTimeBlockEditor(null)} onSave={a => run(a, "时段标记已保存，原预约保留")} />
       </Modal>}
       {cancelTimeBlock && admin && <Modal title="解除时段标记" onClose={() => setCancelTimeBlock(null)}>
         <form onSubmit={async e => { e.preventDefault(); const f = new FormData(e.currentTarget); if (await run({ type: "resource.timeBlock.cancel", resourceId: cancelTimeBlock.resource.id, id: cancelTimeBlock.block.id, note: f.get("note") }, "时段标记已解除，原预约自动恢复")) setCancelTimeBlock(null); }}>
-          <p>{cancelTimeBlock.resource.name} · {timeBlockTitle(cancelTimeBlock.block)}</p><p className="notice">解除后原预约自动恢复使用权；已经发生的标记时段和历史保留。</p>
+          <p>{cancelTimeBlock.resource.name} · {timeBlockDisplayTitle(cancelTimeBlock.block, s?.groups ?? [])}</p><p className="notice">解除后原预约自动恢复使用权；已经发生的标记时段和历史保留。</p>
           <Field label="解除原因 *"><textarea name="note" aria-label="解除标记原因" required maxLength={1000} rows={3} /></Field>
           <div className="modal-footer"><button type="button" className="button" onClick={() => setCancelTimeBlock(null)}>取消</button><button className="button primary" disabled={busy}>确认解除标记</button></div>
         </form>
@@ -3475,7 +3475,7 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
             )}
           </div>
           {detail.note && <p className="detail-note">{detail.note}</p>}
-          <ResourceTimeBlockList resource={s.resources.find(r => r.id === detail.id) ?? detail} now={clock}
+          <ResourceTimeBlockList resource={s.resources.find(r => r.id === detail.id) ?? detail} groups={s.groups} now={clock}
             onEdit={admin ? b => openTimeBlock([detail.id], b) : undefined}
             onCancel={admin ? b => { setDetail(null); setCancelTimeBlock({ resource: detail, block: b }); } : undefined} />
           {detail.status === "fault" && <p className="notice danger fault-note" role="status"><AlertTriangle size={18} />故障说明：{detail.faultDescription}</p>}

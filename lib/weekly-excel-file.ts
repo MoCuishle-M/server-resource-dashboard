@@ -332,10 +332,10 @@ function writeIntakeDemands(book: Book, s: Pick<Source, "groups">, p: WeeklyPlan
   const group = (id: string) => s.groups.find(g => g.id === id)?.name ?? id;
   const demands = p.v3!.demands;
   const day = book.addWorksheet("常态占用诉求", { views: [{ state: "frozen", ySplit: 1 }] });
-  day.addRow(["组名", "预期数量", "实际数量", "详细使用事项", "需求编号"]);
+  day.addRow(["组名", "白天分组预期台数", "白天分组实际台数", "详细使用事项", "需求编号"]);
   band(day, 1, 1, 5, sectionColor, textColor);
   for (const d of demands.filter(d => d.kind === "day")) day.addRow([group(d.groupId), d.quantity, d.actual ?? "", d.purpose, d.id]);
-  finish(day, [20, 14, 14, 52, 40]);
+  finish(day, [20, 20, 20, 52, 40]);
   for (const blue of [true, false]) {
     const entries = demands.filter(d => d.kind === "multi" && (d.poolId === "blue-a5") === blue).map(d => ({
       row: group(d.groupId), priority: !!d.priority, inSlot: (slot: ReturnType<typeof intakeSlots>[number]) => !!d.slotIds?.includes(slot.id),
@@ -349,19 +349,22 @@ function writeIntakeWorkbook(book: Book, s: Source, p: WeeklyPlan, now: string) 
   const w = p.v3!, group = (id: string) => s.groups.find(g => g.id === id)?.name ?? id;
   const regular = book.addWorksheet("单机排期", { views: [{ state: "frozen", ySplit: 1 }] });
   writeIntakeDemands(book, s, p);
-  const rows = w.draft?.rows ?? [];
+  const rows = w.draft?.rows ?? w.regular;
+  const blue = w.pools["blue-a5"], hasModes = blue?.allDayResourceIds !== undefined;
+  const allDay = new Set(blue?.allDayResourceIds);
   const range = weeklyExcelRange(p.weekStart), before = intakePreviousGroups(s, p);
   const official = w.published ? intakeScheduleSummary(s, p) : undefined;
   const segments = official ? [] : validateIntakeWorkbook(s, p, rows, now).segments;
-  regular.addRow(["柜号", "服务器", "上一周使用情况", "本周使用情况", "特殊用途 / 备注"]);
-  band(regular, 1, 1, 5, sectionColor, textColor);
-  for (const resource of intakeMachines(s, p, "blue-a5", "regular")) {
+  regular.addRow(["柜号", "服务器", "上一周使用情况", "本周使用情况", "特殊用途 / 备注", "占用方式"]);
+  band(regular, 1, 1, 6, sectionColor, textColor);
+  for (const resource of [...intakeMachines(s, p, "blue-a5", "all-day"), ...intakeMachines(s, p, "blue-a5", "regular")]) {
     const next = segments.filter(row => row.resourceId === resource.id && row.kind === "regular");
-    const current = official?.regular.find(row => row.resourceId === resource.id)?.groupIds ?? next.map(row => row.groupId);
+    const current = official?.regular.find(row => row.resourceId === resource.id)?.groupIds ?? [...new Set(next.map(row => row.groupId))];
+    const mode = hasModes ? allDay.has(resource.id) ? "全天常态占用" : "白天分组 / 晚上多机" : "常态";
     regular.addRow([intakeRackName(resource), resource.name, [...(before.get(resource.id) ?? [])].map(group).join("、"),
-      current.map(group).join("、"), [...new Set(next.map(row => row.demand?.purpose).filter(Boolean))].join("、")]);
+      current.map(group).join("、"), [...new Set(next.map(row => row.demand?.purpose).filter(Boolean))].join("、"), mode]);
   }
-  finish(regular, [26, 25, 26, 26, 52]);
+  finish(regular, [26, 25, 26, 26, 52, 25]);
   for (const blue of [true, false]) {
     const byTask = new Map<string, { demand: WeeklyExcelDemand; label: string; groupId: string; ranges: typeof segments }>();
     for (const row of segments) {
@@ -396,14 +399,17 @@ function writeIntakeWorkbook(book: Book, s: Source, p: WeeklyPlan, now: string) 
   const inventory = book.addWorksheet("参与服务器");
   inventory.addRow(["类别", "机柜", "服务器", "机器编号", "多机卡数", "预约、维护或不可用时段"]);
   const open = { startAt: intakeSlots(p.weekStart, true)[0].startAt, endAt: range.endAt };
-  for (const pool of intakePools) for (const kind of ["regular", "multi"] as const) {
-    for (const r of intakeMachines(s, p, pool, kind)) {
-      inventory.addRow([`${weeklyPools[pool]} ${weeklyRowLabels[kind]}`, intakeRackName(r), r.name, r.id,
+  for (const pool of intakePools) {
+    const categories = pool === "blue-a5" && hasModes
+      ? [{ kind: "all-day", label: "全天常态占用" }, { kind: "multi", label: "白天分组 / 晚上多机" }] as const
+      : [{ kind: "regular", label: weeklyRowLabels.regular }, { kind: "multi", label: weeklyRowLabels.multi }] as const;
+    for (const { kind, label } of categories) for (const r of intakeMachines(s, p, pool, kind)) {
+      inventory.addRow([`${weeklyPools[pool]} ${label}`, intakeRackName(r), r.name, r.id,
         kind === "multi" ? w.pools[pool]?.cards[r.id] : "", weeklyBlockers(s, r, open, now).map(b => `${dateText(b.startAt)} 至 ${dateText(b.endAt)}`).join("\n")]);
     }
   }
   band(inventory, 1, 1, 6, sectionColor, textColor);
-  finish(inventory, [22, 27, 25, 40, 14, 42]);
+  finish(inventory, [32, 27, 25, 40, 14, 42]);
   const ids = book.addWorksheet("需求与组号");
   ids.addRow(["需求编号", "使用组编号", "使用组", "类型", "资源池", "预期数量", "实际台数", "优先", "使用人", "使用事项", "所选时段（北京时间）", "特殊要求"]);
   for (const d of w.demands) {
@@ -419,8 +425,11 @@ function writeIntakeWorkbook(book: Book, s: Source, p: WeeklyPlan, now: string) 
   guide.addRows([
     ["项目", "填写方法"],
     ["编排", "请 AI 根据本表的需求、参与服务器和开放时段填写「分配明细」，再人工修改和复核。每行填一台机器和一个时段，保留原编号、列名和工作表名。"],
-    ["常态", `填写「常态」及相应需求编号，起止时间留空。每组按实际台数分配，一台最多两组。常态每周一 14:00 交接（北京时间）。`],
-    ["多机", "优先安排橙色标记的诉求，满足每个时段所需的卡数。连续使用、时段可替换等要求以诉求文字为准。只在所选时段内填写北京时间起止，如 2026-12-14 21:00。多机占用结束后原常态安排恢复。"],
+    ...(hasModes ? [
+      ["全天常态占用", "保留「分配明细」中已经预填的全天常态记录。需求编号和起止时间均留空，覆盖完整交接周期。此类机器不可安排多机，也不计入白天分组诉求。"],
+      ["白天分组", "为白天分组需求使用「白天分组 / 晚上多机」机器，分配明细填「常态」和需求编号，起止时间留空。每组按协商台数安排，一台最多两组。系统只在白天分组时段生成排期。"],
+    ] : [["常态", "填写「常态」及相应需求编号，起止时间留空。每组按实际台数分配，一台最多两组。常态每周一 14:00 交接（北京时间）。"]]),
+    ["多机", "优先安排橙色标记的诉求，满足每个时段所需的卡数。连续使用、时段可替换等要求以诉求文字为准。只在所选时段内填写北京时间起止，如 2026-12-14 21:00。"],
     ["未满足", "无法安排的需求在「处置说明」填写编号与原因。"],
     ["正式导入", "在「使用排期」上传核对后的原 Excel，确认后生效。然后在「每周需求与排期」点击「排期同步」查看简表。"],
   ]);

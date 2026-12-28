@@ -25,7 +25,7 @@ export function routineAssignment(s: RoutineState, resourceId: string, range: Ti
   const resource = s.resources.find(r => r.id === resourceId);
   if (!resource || resource.deleted || resource.status !== "available" ||
       !rackEnabled(resource, s.settings) || range.endAt <= now || range.startAt >= range.endAt) return;
-  const bookings = classifyBookings(s.bookings, s.requests)
+  const bookings = classifyBookings(s.bookings, s.requests, s.resources)
     .filter(b => b.resourceId === resourceId && b.status === "scheduled" && isRoutineBooking(b));
   const requests = new Map(s.requests.map(q => [q.id, q]));
   const plans = s.weeklyPlans.flatMap(plan => {

@@ -3,7 +3,7 @@ import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { DomainError, mutate, serializePublic } from "./domain";
 import { hasExcelEntries } from "./weekly-meeting";
 import { enrollAdmin } from "./admin-enrollment";
-import { loadAuditDetail, loadCurrentUseState, loadState, saveState } from "./repository";
+import { loadAuditDetail, loadCurrentUseState, loadState, RevisionConflict, saveState } from "./repository";
 import { statePatch, stateViewer, type StateRevision } from "./state-patch";
 import type { Account, Action, Actor, State } from "./types";
 export async function context({ currentUseSince, includeAudits = true }: {
@@ -115,13 +115,26 @@ export async function act(request: Request) {
     throw new DomainError(400, "请求格式不正确");
   if (raw.length > 300000 && a.type !== "weekly.v3.import")
     throw new DomainError(413, "提交内容过大，请分批导入");
+  const scopeEdit = a.type === "weekly.meeting.config" && typeof a.scopeSnapshot === "string";
+  // A concurrent write can race the database guard. Re-read and revalidate the
+  // original scope and current demands before retrying this form only.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await applyAction(a, scopeEdit);
+    } catch (error) {
+      if (!scopeEdit || !(error instanceof RevisionConflict) || attempt >= 2) throw error;
+    }
+  }
+}
+
+async function applyAction(a: Action, scopeEdit: boolean) {
   // Writes never reload the audit trail; the response carries only what this
   // action recorded, without the change snapshots.
   const c = await context({ includeAudits: false });
   if (!c.actor.userId) throw new DomainError(401, "请先登录");
   if (a.viewer !== undefined && a.viewer !== stateViewer(c.actor))
     throw new DomainError(412, "当前登录身份已变化，请核对数据后重试");
-  if (a.revision !== c.s.revision)
+  if (!scopeEdit && a.revision !== c.s.revision)
     throw new DomainError(409, "数据已更新，请刷新后重试");
   if (a.type.startsWith("weekly.v3.")) {
     const legacy = c.s.weeklyPlans.find(p => p.id === a.planId)?.v3;
