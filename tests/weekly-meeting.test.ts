@@ -19,6 +19,7 @@ import {
   isCoordinatingWeek,
   meetingMulti,
   meetingRoutine,
+  meetingScopeSnapshot,
   meetingBounds,
   meetingSlots,
   meetingStage,
@@ -30,7 +31,8 @@ import {
   shiftSlots,
 } from "../lib/weekly-meeting";
 import { overlaps, chinaStamp } from "../lib/weekly-workspace";
-import type { State, Actor } from "../lib/types";
+import type { State, Actor, Booking } from "../lib/types";
+import { bookingClassifier } from "../lib/priority";
 
 const now = "2026-12-13T01:00:00.000Z";
 const current = (s: State) => s.weeklyPlans[0];
@@ -856,6 +858,129 @@ function withGreen(blue = true) {
 const greenTask = (poolId: string, desired: number) => ({
   poolId, title: "训练验证", groupId: "g1", desired, operator: { name: "测试" },
   slotIds: [poolId + "/0-21", poolId + "/0-24"],
+});
+
+test("Lingshu assigns consecutive hosts in both overnight slots, independent of inventory order", () => {
+  const pool = "green-a3-lingshu";
+  const s = meetingDemo(now, true, true);
+  multi(s).demands = [];
+  for (const m of ws(s).meeting!.green!) m.cards = 16;
+  s.resources.reverse();
+  const draft = act(s, "save", { items: [64, 64, 128].map((n, i) => ({
+    ...greenTask(pool, n), title: "任务" + i,
+  })) });
+  const ready = act(draft, "negotiate");
+  const tasks = multi(ready).demands;
+  const board = meetingMulti(ready, current(ready), now, pool);
+  const expected = [4, 4, 8].map((size, i) =>
+    Array.from({ length: size }, (_, j) => "green-demo-" + (16 + i * 4 + j)));
+  assert.deepEqual(tasks.map(d => board.assignments.get(d.id)), expected);
+  const out = publish(ready, tasks.map(d => d.id));
+  for (const [i, task] of tasks.entries()) {
+    const slots = multi(out).published!.allocations.filter(a => a.demandId === task.id);
+    assert.equal(slots.length, 2);
+    for (const slot of slots) assert.deepEqual(slot.resourceIds, expected[i]);
+  }
+});
+
+test("automatic placement skips gaps and uses the fewest runs when a single run cannot fit", () => {
+  const pool = "green-a3-lingshu";
+  const s = meetingDemo(now, true, true);
+  multi(s).demands = [];
+  for (const m of ws(s).meeting!.green!) m.cards = 16;
+  for (const r of s.resources) {
+    if (["green-demo-17", "green-demo-21", "green-demo-28"].includes(r.id)) r.status = "fault";
+  }
+  const choose = (cards: number) => {
+    const draft = act(s, "save", { items: [greenTask(pool, cards)] });
+    const board = meetingMulti(draft, current(draft), now, pool);
+    return board.assignments.get(multi(draft).demands[0].id);
+  };
+  assert.deepEqual(choose(64), ["green-demo-22", "green-demo-23", "green-demo-24", "green-demo-25"]);
+  assert.deepEqual(choose(128), [22, 23, 24, 25, 26, 27, 18, 19].map(n => "green-demo-" + n));
+});
+
+test("blue multi tasks prefer a complete CPU run over a smaller fragmented rack", () => {
+  const s = meetingDemo(now);
+  const task = multi(s).demands[0];
+  task.desired = 4;
+  multi(s).demands = [task];
+  for (const r of s.resources) {
+    if (r.rack === "计算柜02" && /-[1357]$/.test(r.id)) r.status = "fault";
+  }
+  assert.deepEqual(preview(s).assignments.get(task.id), [0, 1, 2, 3].map(n => "server-09-" + n));
+});
+
+test("green A3 renewals and platform bookings yield to multi tasks and resume at the end", () => {
+  const s = meetingDemo(now, true, true);
+  multi(s).demands = [];
+  const machines = ws(s).meeting!.green!;
+  const pools = ["green-a3-bare", "green-a3-lingshu"] as const;
+  const reserve = (resourceId: string, groupId: string, purpose: string) => {
+    const id = resourceId + groupId;
+    const booking: Booking = {
+      id, resourceId, groupId, purpose, requestId: id, priority: "normal", status: "scheduled",
+      startAt: now, endAt: current(s).endAt!, parentId: "", createdAt: now, updatedAt: now,
+    };
+    s.bookings.push(booking);
+  };
+  const monthly = "绿区910C月度续排｜RL1｜沿用上周分配与同级共享关系";
+  for (const m of machines) {
+    m.cards = 16;
+    if (m.poolId === "green-a3-bare") reserve(m.resourceId, "g5", monthly);
+    else reserve(m.resourceId, "g11", "灵枢占用。请通过灵枢平台使用。");
+  }
+  const shared = machines.find(m => m.poolId === "green-a3-bare")!.resourceId;
+  reserve(shared, "g6", monthly.replace("RL1", "RL2"));
+  const classify = bookingClassifier([], s.resources);
+  const first = s.bookings[0];
+  assert.equal(classify({ ...first, purpose: "普通临时申请" }).weeklyUse, undefined);
+  assert.equal(classify({ ...first, resourceId: "demo-fleet-11-1" }).weeklyUse, undefined);
+  assert.equal(classify({ ...first, priority: "high" }).weeklyUse, undefined);
+  assert.equal(classify({ ...first, weeklyUse: "multi" }).weeklyUse, "multi");
+
+  const draft = act(s, "save", { items: pools.map(pool => greenTask(pool, 256)) });
+  const ready = act(draft, "negotiate");
+  const view = serializePublic(ready, demoAdmin, now, true);
+  for (const pool of pools) {
+    const board = meetingMulti(view, current(view), now, pool);
+    assert.equal(board.slots.length, 16);
+    assert.ok(board.slots.every(slot => slot.capacity === 256));
+  }
+  const out = publish(ready, multi(ready).demands.map(d => d.id));
+  const slots = meetingMulti(out, current(out), now, pools[0]).times;
+  for (const m of machines) {
+    const original = m.poolId === "green-a3-lingshu" ? ["g11"] : m.resourceId === shared ? ["g5", "g6"] : ["g5"];
+    assert.deepEqual(ownersAt(out, m.resourceId, now), original);
+    assert.deepEqual(ownersAt(out, m.resourceId, slots[0].startAt), ["g1"]);
+    assert.deepEqual(ownersAt(out, m.resourceId, slots[1].endAt), original);
+  }
+  assert.deepEqual(out.bookings.slice(0, ready.bookings.length), ready.bookings);
+});
+
+test("scope edits preserve newer demands and reject concurrent scope changes", () => {
+  const s = withGreen();
+  const edit = {
+    scopeSnapshot: meetingScopeSnapshot(current(s)),
+    editRevision: s.revision,
+    groups: ws(s).participantGroupIds,
+    resourceIds: current(s).resourceIds,
+    reservedRacks: ["12"],
+    green: ws(s).meeting!.green!.map(m => ({ ...m, cards: 16 })),
+  };
+  const latest = act(s, "save", { items: [greenTask("green-a3-bare", 6)] }, demoContact);
+  const saved = act(latest, "config", edit);
+  assert.deepEqual(multi(saved).demands, multi(latest).demands);
+  assert.deepEqual(ws(saved).meeting!.green, edit.green);
+  assert.throws(() => act(saved, "config", edit), { status: 409 });
+  assert.throws(() => act(latest, "config", { ...edit, green: [] }), /资源池/);
+  assert.throws(() => act(latest, "config", { ...edit, scopeSnapshot: undefined }), { status: 409 });
+  assert.throws(() => act(latest, "config", edit, demoContact), { status: 403 });
+  const reordered = structuredClone(current(s));
+  reordered.resourceIds!.reverse();
+  reordered.v2!.participantGroupIds.reverse();
+  reordered.v2!.meeting!.green!.reverse();
+  assert.equal(meetingScopeSnapshot(reordered), edit.scopeSnapshot);
 });
 
 function mixedRack() {

@@ -22,7 +22,7 @@ import { bookingAvailability, bookingOutranks, classifyBookings, displacesBookin
 import { intakeScheduleSummary } from "./weekly-intake";
 import { priorityAdjustmentPlan } from "./priority-adjustment";
 import { currentGroupContacts } from "./group-contact";
-import { currentTimeBlock, overlappingTimeBlocks, timeBlockTitle } from "./resource-time-blocks";
+import { currentTimeBlock, overlappingTimeBlocks, timeBlockDisplayTitle, timeBlockTitle } from "./resource-time-blocks";
 import { dedicatedBooking } from "./schedule";
 import { previewScheduleMoves, type ScheduleMove } from "./schedule-move";
 export { priorityLabel, priorityRank } from "./priority";
@@ -76,7 +76,7 @@ export function activeBookings(s: State, now: string) {
 }
 function effectiveBookings(s: State, now: string, include: (id: string) => boolean) {
   const resources = new Map(s.resources.map(r => [r.id, r]));
-  const current = classifyBookings(s.bookings, s.requests).filter(b => include(b.resourceId) && b.status === "scheduled" && b.startAt <= now && b.endAt > now
+  const current = classifyBookings(s.bookings, s.requests, s.resources).filter(b => include(b.resourceId) && b.status === "scheduled" && b.startAt <= now && b.endAt > now
     && !currentTimeBlock(resources.get(b.resourceId), now));
   const byResource = new Map<string, Booking[]>();
   for (const b of current) {
@@ -96,7 +96,7 @@ const exclusiveWeeklyRequest = (r?: UsageRequest) => r?.weeklySection === "multi
 export function approvalConflicts(s: State, request: UsageRequest, notBefore?: string) {
   const range = notBefore && request.startAt < notBefore ? { ...request, startAt: notBefore } : request;
   if (range.endAt <= range.startAt) return [];
-  return classifyBookings(s.bookings, s.requests).filter(b => {
+  return classifyBookings(s.bookings, s.requests, s.resources).filter(b => {
     if (b.status !== "scheduled" || !request.resourceIds.includes(b.resourceId) || !overlaps(b, range)) return false;
     if (isRoutineBooking(b) && (request.exclusiveUse || request.priority !== "normal")) return false;
     if (request.exclusiveUse || b.weeklyUse === "multi") return true;
@@ -129,7 +129,7 @@ export function groupUsage(s: State, groupId: string, now: string) {
       .map((b) => b.resourceId),
   ).size;
   const byResource = new Map<string, { start: number; end: number }[]>();
-  const bookings = classifyBookings(s.bookings, s.requests);
+  const bookings = classifyBookings(s.bookings, s.requests, s.resources);
   for (const b of bookings) {
     if (
       excluded.has(b.resourceId) || b.groupId !== groupId ||
@@ -210,7 +210,7 @@ export function mutate(
   now = new Date().toISOString(),
 ): State {
   const s: State = structuredClone(original);
-  s.bookings = classifyBookings(s.bookings, s.requests);
+  s.bookings = classifyBookings(s.bookings, s.requests, s.resources);
   const admin = actor.role === "admin";
   const contact = admin || actor.role === "contact";
   function needAdmin() {
@@ -579,6 +579,26 @@ export function mutate(
       audit("撤销管理员权限", "account", account.id, `撤销 ${account.displayName} 的管理员权限`, before, account);
       break;
     }
+    case "resource.timeBlock.assignGroup": {
+      needAdmin();
+      const blockIds = ids(action.blockIds, "时段标记");
+      const groupId = text(action.groupId, "使用组", 200, false);
+      const group = s.groups.find(g => g.id === groupId);
+      if (groupId && !group) fail("请选择有效的使用组");
+      const targets = s.resources.flatMap(resource => (resource.timeBlocks ?? [])
+        .filter(block => blockIds.includes(block.id) && !resource.deleted && block.kind === "emergency" &&
+          block.status === "active" && block.endAt > now)
+        .map(block => ({ resource, block })));
+      if (targets.length !== blockIds.length) fail("时段标记已结束或已被修改，请刷新", 409);
+      for (const { resource, block } of targets) {
+        const before = { ...block };
+        block.groupId = groupId;
+        block.updatedAt = resource.updatedAt = now;
+        audit("修改时段标记使用组", "resource", resource.id,
+          `${resource.name}（${resource.ip}）：${timeBlockTitle(block)} · 使用组调整为${group?.name ?? "未指定"}`, before, block);
+      }
+      break;
+    }
     case "resource.timeBlock.save": {
       needAdmin();
       const resourceIds = ids(action.resourceIds, "服务器");
@@ -586,6 +606,8 @@ export function mutate(
       if (!["emergency", "upgrade"].includes(action.kind as string)) fail("时段标记类型不正确");
       const kind = action.kind as "emergency" | "upgrade";
       const label = text(action.label ?? "", "自定义说明", 200, kind === "emergency");
+      const groupId = action.groupId === undefined ? undefined : text(action.groupId, "使用组", 200, false);
+      if (groupId && (kind !== "emergency" || !s.groups.some(g => g.id === groupId))) fail("请选择有效的紧急占用使用组");
       const startValue = Date.parse(text(action.startAt, "开始时间", 64));
       const endValue = Date.parse(text(action.endAt, "结束时间", 64));
       if (!Number.isFinite(startValue) || !Number.isFinite(endValue)) fail("请填写有效的开始和结束时间");
@@ -607,13 +629,16 @@ export function mutate(
         resource.timeBlocks ??= [];
         if (existing && existing.startAt < now) { existing.endAt = now; existing.updatedAt = now; }
         const block = { id: existing && existing.startAt >= now ? existing.id : crypto.randomUUID(), kind, label,
+          ...(kind === "emergency" ? { groupId: groupId ?? existing?.groupId } : {}),
           ...(!existing && startAt < now ? { displayStartAt: startAt } : {}),
           ...range, status: "active" as const, createdAt: existing && existing.startAt >= now ? existing.createdAt : now, updatedAt: now };
-        if (existing && existing.startAt >= now) Object.assign(existing, block);
-        else resource.timeBlocks.push(block);
+        if (existing && existing.startAt >= now) {
+          if (kind === "upgrade") delete existing.groupId;
+          Object.assign(existing, block);
+        } else resource.timeBlocks.push(block);
         resource.updatedAt = now;
         audit(before ? "修改服务器时段标记" : "新增服务器时段标记", "resource", resource.id,
-          `${resource.name}（${resource.ip}）：${timeBlockTitle(block)}，${block.displayStartAt ?? range.startAt} — ${endAt}${block.displayStartAt ? "；已过去的时段仅作标注，原使用统计保留" : ""}`, before, block);
+          `${resource.name}（${resource.ip}）：${timeBlockDisplayTitle(block, s.groups)}，${block.displayStartAt ?? range.startAt} — ${endAt}${block.displayStartAt ? "；已过去的时段仅作标注，原使用统计保留" : ""}`, before, block);
       }
       break;
     }
@@ -628,7 +653,7 @@ export function mutate(
       else block.status = "cancelled";
       block.updatedAt = now;
       resource.updatedAt = now;
-      audit("解除服务器时段标记", "resource", resource.id, `${resource.name}：解除${timeBlockTitle(block)}；${note}`, before, block);
+      audit("解除服务器时段标记", "resource", resource.id, `${resource.name}：解除${timeBlockDisplayTitle(block, s.groups)}；${note}`, before, block);
       break;
     }
     case "resource.fault": {
@@ -1316,7 +1341,7 @@ export function serializePublic(
 ) {
   const weekly = visibleWeeklyState(s, actor);
   const originalPlans = new Map(s.weeklyPlans.map(plan => [plan.id, plan]));
-  s = { ...s, bookings: classifyBookings(s.bookings, s.requests) };
+  s = { ...s, bookings: classifyBookings(s.bookings, s.requests, s.resources) };
   const isDedicated = dedicatedBooking(s.requests);
   s = visibleResourceState(s, actor);
   const visibleRacks = actor.role !== "admin" && s.settings.excludedRacks ? inventoryRacks(s.resources) : null;

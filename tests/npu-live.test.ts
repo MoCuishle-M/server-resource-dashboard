@@ -124,6 +124,23 @@ test("current use includes dedicated tasks, with a separate availability window 
   assert.deepEqual(liveView(state,actor,"g1",at(1260),1,[],[]).machines.map(x=>[x.id,x.exclusive]),[["r1",true],["r4",false]]);
 });
 
+test("a legacy cabinet assignment yields to another group's high priority task until it ends", () => {
+  const routine = { ...booking("routine", "r1", 840, 2160), weeklyUse: undefined, purpose: "13柜 MM1 本周常态分配" };
+  const task = { ...booking("task", "r1", 1260, 1980, "g2", "high"), weeklyUse: undefined };
+  const source = { ...state, requests: [request("routine"), request("task")], bookings: [routine, task] };
+  const visible = serializePublic(source, actor, iso(1320), true);
+  assert.equal(visible.bookings[0].weeklyUse, "regular");
+  assert.equal(visible.bookings[0].dedicated, undefined);
+  const timeline = layoutGroupAvailability(visible.resources[0], visible.bookings, "g1", routine);
+  assert.deepEqual(timeline.map(row => [row.startAt, row.endAt, row.available]), [
+    [iso(840), iso(1260), true],
+    [iso(1260), iso(1980), false],
+    [iso(1980), iso(2160), true],
+  ]);
+  assert.equal(liveView(source, actor, "g1", at(1260), 1, [], []).machines.length, 0);
+  assert.equal(liveView(source, actor, "g1", at(1980), 1, [], []).machines.length, 1);
+});
+
 test("the visible timeline uses the same handoff even when the multi-node source request is private", () => {
   const mixed = {...state, requests: state.requests.map(r => r.id === "source"
     ? {...r, resourceIds: ["r1", "r3"]} : r)};

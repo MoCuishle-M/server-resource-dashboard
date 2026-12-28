@@ -1,4 +1,5 @@
 import type { Booking, Priority, Resource, ResourceTimeBlock, UsageRequest } from "./types";
+import { PLATFORM_GROUP_ID } from "./lingshu";
 import { overlappingTimeBlocks, timeBlockLabels } from "./resource-time-blocks";
 
 export const priorityRank = { normal: 0, high: 1, urgent: 2 };
@@ -17,14 +18,25 @@ export const isExclusiveBooking = (booking: Booking) =>
 // Older imported regular allocations were entered as ordinary requests, before
 // the weekly workflow stored the classification on each request.
 const legacyRoutineTitles = [
+  /^\d{1,2}\s*柜\s*\S+\s*本周常态分配$/,
   /^\d{1,2}[./]\d{1,2}周排期\s*[｜|]\s*常态\s*[｜|]/,
   /^蓝区\s*A5\s*(?:\d{1,2}\s*柜\s*(?:白天按需用机|常态用机)|白天常态分配)(?:[（(].*[）)])?$/,
   /^专家组常态用机[（(].*[）)]$/,
   /^(?:白天)?常态(?:分配|用机)$/,
 ];
 
-export function bookingClassifier(requests: readonly UsageRequest[]) {
+// These long-running A3 assignments predate the weekly use marker.
+function isGreenA3Routine(booking: Booking, resource?: Resource) {
+  if (booking.priority !== "normal" || resource?.zone !== "green" || resource.family !== "A3") return false;
+  const purpose = booking.purpose.trim();
+  if (resource.accessMode === "bare") return /^绿区910C月度续排[｜|]/.test(purpose);
+  return resource.accessMode === "lingshu" && booking.groupId === PLATFORM_GROUP_ID &&
+    purpose === "灵枢占用。请通过灵枢平台使用。";
+}
+
+export function bookingClassifier(requests: readonly UsageRequest[], resources: readonly Resource[] = []) {
   const byId = new Map(requests.map(q => [q.id, q]));
+  const machines = new Map(resources.map(r => [r.id, r]));
   return (booking: Booking): Booking => {
     if (booking.weeklyUse) return booking;
     let request = byId.get(booking.requestId);
@@ -37,14 +49,14 @@ export function bookingClassifier(requests: readonly UsageRequest[]) {
     if (request?.weeklySection === "multi" || request?.exclusiveUse || booking.dedicated ||
       /^多机\s*[｜|]|[｜|]\s*多机\s*[｜|]/.test(booking.purpose.trim()))
       return { ...booking, weeklyUse: "multi" };
-    if (request?.weeklyPlanId ||
+    if (request?.weeklyPlanId || isGreenA3Routine(booking, machines.get(booking.resourceId)) ||
       legacyRoutineTitles.some(pattern => pattern.test(booking.purpose.trim())))
       return { ...booking, weeklyUse: "regular" };
     return booking;
   };
 }
-export function classifyBookings(bookings: Booking[], requests: UsageRequest[]): Booking[] {
-  return bookings.map(bookingClassifier(requests));
+export function classifyBookings(bookings: Booking[], requests: UsageRequest[], resources: readonly Resource[] = []): Booking[] {
+  return bookings.map(bookingClassifier(requests, resources));
 }
 
 export const weeklyMultiOverrides = (booking: Booking, routine: Booking) =>

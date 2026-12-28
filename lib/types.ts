@@ -4,6 +4,8 @@ export type LingshuStatus = "platform" | "ticket" | "pool_platform";
 export type ResourceTimeBlock = {
   id: string;
   kind: "emergency" | "upgrade";
+  // Undefined predates group selection. An empty ID means explicitly unassigned.
+  groupId?: string;
   label: string;
   startAt: string;
   // A retrospective annotation can start earlier; usage suspension starts at startAt.
@@ -229,6 +231,7 @@ export type WeeklyExcelPool = {
   extraWindows: WeeklyPeriod[];
   multiWindows?: WeeklyPeriod[];
   regularResourceIds?: string[];
+  allDayResourceIds?: string[];
   multiResourceIds?: string[];
 };
 export type WeeklyExcelDemand = {

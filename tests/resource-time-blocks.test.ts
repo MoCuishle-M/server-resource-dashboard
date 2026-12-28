@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { activeBookings, emptyState, groupUsage, mutate, serializePublic } from "../lib/domain";
 import { bookingAvailability, requestPriorityPreview } from "../lib/priority";
-import { overlappingTimeBlocks } from "../lib/resource-time-blocks";
+import { matchesGroupEmergency, overlappingTimeBlocks, timeBlockDisplayTitle } from "../lib/resource-time-blocks";
 import { layoutTimeBlocks } from "../lib/schedule";
 import { checkTablePlan, recommendTableRows } from "../lib/weekly-table";
 import type { Actor, State, WeeklyPlan } from "../lib/types";
@@ -19,6 +19,37 @@ function setup(shared = false) {
 }
 const mark = (s: State, extra = {}) => ({ type: "resource.timeBlock.save", resourceIds: [s.resources[0].id], kind: "emergency", label: "客户现场问题定位", startAt: at(3), endAt: at(5), confirmImpact: true, ...extra });
 const request = (s: State, startAt = at(3), endAt = at(4)) => ({ type: "request.create", resourceIds: [s.resources[0].id], groupId: "g2", startAt, endAt, purpose: "新任务", priority: "urgent" });
+
+test("emergency group IDs take precedence over descriptions and survive renaming", () => {
+  const s = setup();
+  const [first, second] = s.groups;
+  const label = first.name + "组实验";
+  const assigned = act(s, mark(s, { label, groupId: second.id })).resources[0].timeBlocks![0];
+  assert.equal(assigned.groupId, second.id);
+  assert(!matchesGroupEmergency(assigned, first));
+  assert(matchesGroupEmergency(assigned, { ...second, name: "新名称" }));
+  assert(timeBlockDisplayTitle(assigned, s.groups).includes(second.name));
+  assert(matchesGroupEmergency({ ...assigned, groupId: undefined }, first));
+  assert(!matchesGroupEmergency({ ...assigned, groupId: "" }, first));
+  assert.throws(() => act(s, mark(s, { groupId: "missing" })), /使用组/);
+  assert.throws(() => act(s, mark(s, { kind: "upgrade", groupId: first.id })), /使用组/);
+});
+
+test("assigning a group to active legacy markers preserves their times and bookings atomically", () => {
+  const s = setup();
+  const marked = act(s, mark(s, { resourceIds: s.resources.map(r => r.id) }));
+  const blockIds = marked.resources.map(r => r.timeBlocks![0].id);
+  const action = { type: "resource.timeBlock.assignGroup", blockIds, groupId: "g2" };
+  assert.throws(() => act(marked, action, contact, at(4)), /仅服务器管理员/);
+  assert.throws(() => act(marked, { ...action, blockIds: [...blockIds, "missing"] }, admin, at(4)), /时段标记/);
+  const changed = act(marked, action, admin, at(4));
+  assert.deepEqual(changed.bookings, marked.bookings);
+  assert.deepEqual(changed.requests, marked.requests);
+  for (const [i, resource] of changed.resources.entries()) {
+    assert.deepEqual(resource.timeBlocks, [{ ...marked.resources[i].timeBlocks![0], groupId: "g2", updatedAt: at(4) }]);
+  }
+  assert.equal(changed.audits.length, marked.audits.length + 2);
+});
 
 test("whole-day annotations retain the requested display start without rewriting elapsed usage", () => {
   const original = setup();

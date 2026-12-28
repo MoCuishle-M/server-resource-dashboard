@@ -49,7 +49,7 @@ function unionWindows(windows: Window[]) {
 function liveCandidates(state: Pick<State, "resources" | "bookings" | "requests" | "settings">, actor: Actor, groups: LiveGroup[], now: number, since: number) {
   const isDedicated = dedicatedBooking(state.requests);
   const byResource = new Map<string, Booking[]>();
-  for (const booking of classifyBookings(state.bookings, state.requests)) {
+  for (const booking of classifyBookings(state.bookings, state.requests, state.resources)) {
     if ((booking.status !== "scheduled" && booking.status !== "released") || at(booking.endAt) <= since) continue;
     const rows = byResource.get(booking.resourceId) ?? [];
     rows.push(booking);

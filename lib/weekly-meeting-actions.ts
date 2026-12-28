@@ -9,6 +9,7 @@ import {
   editRoutineShares,
   meetingBounds,
   meetingGroups,
+  meetingScopeSnapshot,
   meetingMulti,
   meetingPools,
   poolSlots,
@@ -141,7 +142,12 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
   if (p.endAt! <= now) fail("本周已结束", 409);
   const w = p.v2,
     before = structuredClone(p);
-  if (a.editRevision !== undefined && a.editRevision !== s.revision) fail("排期已更新，请重新核对本次修改", 409);
+  if (a.type === "weekly.meeting.config" && a.scopeSnapshot !== undefined) {
+    if (a.scopeSnapshot !== meetingScopeSnapshot(p))
+      fail("本周分配范围已变更，请重新打开并核对后保存", 409);
+  } else if (a.editRevision !== undefined && a.editRevision !== s.revision) {
+    fail("排期已更新，请重新核对本次修改", 409);
+  }
   const part = a.section as WeeklySectionName;
   if (part !== "day" && part !== "multi") fail("排期类型无效");
   if (part === "day" && !p.resourceIds?.length && a.type !== "weekly.meeting.config") fail("本周未开放白天分配");

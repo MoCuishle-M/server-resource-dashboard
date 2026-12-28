@@ -119,7 +119,7 @@ export async function readUsage(db: D1Database, state: State, actor: Actor, url:
   const scope = scopeParam === null ? undefined : {
     scope: scopeParam,
     // Classify before redaction, then aggregate only the resources visible to this actor.
-    routineBookingIds: new Set(state.bookings.filter(routineUsageBooking(state.requests)).map(booking => booking.id)),
+    routineBookingIds: new Set(state.bookings.filter(routineUsageBooking(state.requests, state.resources)).map(booking => booking.id)),
   };
   const [days, latest, sampled] = await db.batch([
     db.prepare("SELECT resource_id, day, expected, samples FROM npu_days WHERE id >= ? AND id < ?")

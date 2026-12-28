@@ -94,7 +94,7 @@ function normalizeState(s: State, settings: string | null): State {
     ...(r.accessMode === "lingshu" ? { lingshuStatus: r.lingshuStatus ?? "platform" } : {}),
   }));
   s.audits = s.audits.map((a) => (a.detail === undefined ? a : { ...a, detail: !!a.detail }));
-  s.bookings = classifyBookings(s.bookings, s.requests);
+  s.bookings = classifyBookings(s.bookings, s.requests, s.resources);
   s.audits.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
   return s;
 }
@@ -131,9 +131,11 @@ export async function loadCurrentUseState(db: D1Database, userId: string | null,
   state.accounts = accounts.results.map(row => JSON.parse(row.payload));
   state.invitations = invitations.results.map(row => JSON.parse(row.payload));
   state.requests = requests.results.map(row => JSON.parse(row.payload));
-  state.bookings = classifyBookings(bookings.results.map(row => JSON.parse(row.payload)), state.requests);
+  state.bookings = classifyBookings(bookings.results.map(row => JSON.parse(row.payload)), state.requests, state.resources);
   return state;
 }
+export class RevisionConflict extends DomainError {}
+
 export async function saveState(db: D1Database, before: State, after: State) {
   const guard = crypto.randomUUID();
   const statements = [
@@ -176,7 +178,7 @@ export async function saveState(db: D1Database, before: State, after: State) {
       String(e).includes("valid_revision") ||
       String(e).includes("CHECK constraint")
     )
-      throw new DomainError(
+      throw new RevisionConflict(
         409,
         "数据刚刚发生变化，请刷新后重试；本次操作未写入",
       );
