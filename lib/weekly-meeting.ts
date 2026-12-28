@@ -22,9 +22,11 @@ import { normalizeRackId, resourceRackId, excludedResourceIds, rackEnabled, rack
 
 export const rackOf = (r: Resource) => resourceRackId(r) || "未分柜";
 export { physicalRackKey } from "./resource-policy";
+const nodeNumber = (r: Resource) => r.name.match(/(?:CPU|节点|主机|柜)\s*[-_·]?\s*0*(\d+)\s*机?\s*$/i)?.[1];
+
 export function machineLabel(r: Resource) {
   const rack = rackOf(r);
-  const node = r.name.match(/(?:CPU|节点|主机|柜)\s*[-_·]?\s*0*(\d+)\s*机?\s*$/i)?.[1];
+  const node = nodeNumber(r);
   if (node && /^\d+$/.test(rack)) return rack + "柜" + node.padStart(2, "0") + "机";
   return (
     r.name.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "").trim() ||
@@ -244,10 +246,10 @@ function packBlueRacks(racks: Resource[][], count: number) {
     rooms.get(room)!.push(rack);
   }
   for (const room of rooms.values()) {
-    const hosts = room.slice(0, needed).flat();
-    if (hosts.length >= count) return hosts;
+    const selected = room.slice(0, needed);
+    if (selected.reduce((n, rack) => n + rack.length, 0) >= count) return selected;
   }
-  return sorted.flat();
+  return sorted.slice(0, needed);
 }
 
 export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: MeetingPool = "blue-a5") {
@@ -362,9 +364,7 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
     }
     const batches = [...racks.values()];
     if (!green) batches.sort((a, b) => a.length - b.length);
-    const rack = batches.find(items => capacityOf(items.map(r => r.id)) >= count);
-    const batch = rack ?? (green ? available : packBlueRacks(batches, count));
-    const ids = green ? selectCardHosts(batch, units, count, !!rack) : batch.slice(0, count).map((r) => r.id);
+    const ids = selectHosts(batches, units, capacityOf, count, green);
     assignments.set(d.id, ids);
     for (const x of selected) for (const id of ids) x.free.delete(id);
   }
@@ -383,6 +383,61 @@ export function meetingMulti(s: State, p: WeeklyPlan, now: string, poolId: Meeti
       total(b.groupId).published += hours(b) * units(b.resourceId);
     }
   return { slots, assignments, live, outsideScope, totals, drafts, capacityOf, demands, times, manualOptions };
+}
+
+// Split at missing hosts and cabinet boundaries. Use the inventory node number
+// first, then the final IPv4 octet within a subnet for older unnamed records.
+function consecutiveRuns(rack: Resource[]) {
+  const nodes = rack.map(r => {
+    const node = nodeNumber(r) ?? r.name.match(/A3[-_·\s]+(\d+)$/i)?.[1];
+    const ip = r.ip.match(/^(\d+\.\d+\.\d+)\.(\d+)$/);
+    return { id: r.id, prefix: node ? "" : ip?.[1] ?? r.id, number: Number(node ?? ip?.[2]) };
+  }).sort((a, b) => a.prefix.localeCompare(b.prefix) || a.number - b.number || a.id.localeCompare(b.id));
+  const runs: string[][] = [];
+  for (const [i, node] of nodes.entries()) {
+    const previous = nodes[i - 1];
+    if (!previous || previous.prefix !== node.prefix || previous.number + 1 !== node.number) runs.push([]);
+    runs.at(-1)!.push(node.id);
+  }
+  return runs;
+}
+
+function selectHosts(racks: Resource[][], units: (id: string) => number, capacity: (ids: string[]) => number,
+  count: number, green: boolean) {
+  const fitting = racks.filter(rack => capacity(rack.map(r => r.id)) >= count);
+  const rack = fitting[0];
+  const selected = rack ? [rack] : green ? racks : packBlueRacks(racks, count);
+  const batch = selected.flat();
+  const size = units(batch[0].id);
+  if (racks.every(items => items.every(r => units(r.id) === size))) {
+    const needed = Math.ceil(count / size);
+    const runs = fitting.flatMap(consecutiveRuns);
+    const complete = runs.find(run => run.length >= needed);
+    if (complete) return complete.slice(0, needed);
+    // Keep blue multi-rack placements within the selected cabinets and room.
+    const partial = selected.flatMap(consecutiveRuns);
+    if (green || rack) partial.sort((a, b) => b.length - a.length);
+    return partial.flat().slice(0, needed);
+  }
+  const fallback = selectCardHosts(batch, units, count, !!rack);
+  // A contiguous group must not consume extra cards or displace an exact mixed-card fit.
+  let limit = capacity(fallback);
+  let best: string[] | undefined;
+  for (const candidate of fitting) {
+    for (const run of consecutiveRuns(candidate)) {
+      let start = 0, total = 0;
+      for (const [end, id] of run.entries()) {
+        total += units(id);
+        while (total - units(run[start]) >= count) total -= units(run[start++]);
+        if (total === count) return run.slice(start, end + 1);
+        if (total >= count && total <= limit && (!best || total < limit)) {
+          best = run.slice(start, end + 1);
+          limit = total;
+        }
+      }
+    }
+  }
+  return best ?? fallback;
 }
 
 // Whole hosts stay exclusive across all selected slots. Prefer the smallest

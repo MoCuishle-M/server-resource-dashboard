@@ -860,6 +860,57 @@ const greenTask = (poolId: string, desired: number) => ({
   slotIds: [poolId + "/0-21", poolId + "/0-24"],
 });
 
+test("Lingshu assigns consecutive hosts in both overnight slots, independent of inventory order", () => {
+  const pool = "green-a3-lingshu";
+  const s = meetingDemo(now, true, true);
+  multi(s).demands = [];
+  for (const m of ws(s).meeting!.green!) m.cards = 16;
+  s.resources.reverse();
+  const draft = act(s, "save", { items: [64, 64, 128].map((n, i) => ({
+    ...greenTask(pool, n), title: "任务" + i,
+  })) });
+  const ready = act(draft, "negotiate");
+  const tasks = multi(ready).demands;
+  const board = meetingMulti(ready, current(ready), now, pool);
+  const expected = [4, 4, 8].map((size, i) =>
+    Array.from({ length: size }, (_, j) => "green-demo-" + (16 + i * 4 + j)));
+  assert.deepEqual(tasks.map(d => board.assignments.get(d.id)), expected);
+  const out = publish(ready, tasks.map(d => d.id));
+  for (const [i, task] of tasks.entries()) {
+    const slots = multi(out).published!.allocations.filter(a => a.demandId === task.id);
+    assert.equal(slots.length, 2);
+    for (const slot of slots) assert.deepEqual(slot.resourceIds, expected[i]);
+  }
+});
+
+test("automatic placement skips gaps and uses the fewest runs when a single run cannot fit", () => {
+  const pool = "green-a3-lingshu";
+  const s = meetingDemo(now, true, true);
+  multi(s).demands = [];
+  for (const m of ws(s).meeting!.green!) m.cards = 16;
+  for (const r of s.resources) {
+    if (["green-demo-17", "green-demo-21", "green-demo-28"].includes(r.id)) r.status = "fault";
+  }
+  const choose = (cards: number) => {
+    const draft = act(s, "save", { items: [greenTask(pool, cards)] });
+    const board = meetingMulti(draft, current(draft), now, pool);
+    return board.assignments.get(multi(draft).demands[0].id);
+  };
+  assert.deepEqual(choose(64), ["green-demo-22", "green-demo-23", "green-demo-24", "green-demo-25"]);
+  assert.deepEqual(choose(128), [22, 23, 24, 25, 26, 27, 18, 19].map(n => "green-demo-" + n));
+});
+
+test("blue multi tasks prefer a complete CPU run over a smaller fragmented rack", () => {
+  const s = meetingDemo(now);
+  const task = multi(s).demands[0];
+  task.desired = 4;
+  multi(s).demands = [task];
+  for (const r of s.resources) {
+    if (r.rack === "计算柜02" && /-[1357]$/.test(r.id)) r.status = "fault";
+  }
+  assert.deepEqual(preview(s).assignments.get(task.id), [0, 1, 2, 3].map(n => "server-09-" + n));
+});
+
 test("green A3 renewals and platform bookings yield to multi tasks and resume at the end", () => {
   const s = meetingDemo(now, true, true);
   multi(s).demands = [];
