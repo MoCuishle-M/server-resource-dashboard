@@ -291,6 +291,9 @@ export type WorkspaceDemand = {
   operator?: { name: string };
   taskTags?: string[];
   high?: boolean;
+  // The contact's ranking of their own group's tasks in one pool, 1..n. Advisory
+  // only: it never feeds the allocation order. Cleared once the task is published.
+  groupRank?: number;
   publishedAt?: string;
   originalDemandId?: string;
   modelTags?: DemandModelTag[];

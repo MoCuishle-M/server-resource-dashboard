@@ -644,6 +644,39 @@
   color: #ac490d;
   box-shadow: inset 0 0 0 1px currentColor;
 }
+.wm-rank {
+  width: 1%;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--wm-muted);
+}
+.wm-grip {
+  width: 1%;
+  padding-left: 0;
+}
+.wm-handle {
+  background: transparent;
+  border: 0;
+  color: #97a2af;
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  border-radius: 6px;
+  cursor: grab;
+  touch-action: none;
+}
+.wm-handle:enabled:hover {
+  color: #23568b;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.wm-handle:active {
+  cursor: grabbing;
+}
+/* A table row cannot carry the drop line itself, so its cells do. */
+.wm-list tr.wm-insert-before td {
+  box-shadow: inset 0 3px #2777b8;
+}
 .wm-slot-summary {
   margin: -6px 0 14px;
   color: var(--wm-muted);

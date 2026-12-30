@@ -339,7 +339,14 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   }
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string[]>([]);
-  const [filter, setFilter] = useState("");
+  // A contact ranks their own group, so their reading list opens filtered to it.
+  const ownRankGroup = () =>
+    s.actor.role === "contact" &&
+    p.v2!.participantGroupIds.includes(s.actor.groupId) &&
+    meetingStage(p.v2!.sections.multi, "multi") === "collecting"
+      ? s.actor.groupId
+      : "";
+  const [filter, setFilter] = useState(ownRankGroup);
   const boardHeading = useRef<HTMLElement>(null);
   const detailsHeading = useRef<HTMLElement>(null);
   function jumpTo(heading: HTMLElement | null) {
@@ -351,6 +358,10 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const pressed = useRef<TaskDrag | null>(null);
   const dragSource = useRef<TaskDrag | null>(null);
   const [dropMark, setDropMark] = useState<DropMark>();
+  // Row ranking drags are their own gesture: a row is only draggable by its handle.
+  const rankGrip = useRef<string | null>(null);
+  const rankDrag = useRef<{ id: string; revision: number } | null>(null);
+  const [rankMark, setRankMark] = useState("");
   const w = p.v2!,
     multi = part === "multi",
     sec = w.sections[part],
@@ -427,6 +438,46 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
           },
     ),
   });
+  // Reordering renumbers the whole group, so the table is redrawn the way the
+  // server will renumber it rather than waiting a round trip for the new order.
+  const withRank = (id: string, targetId: string) => (state: PublicState): PublicState => ({
+    ...state,
+    weeklyPlans: state.weeklyPlans.map((plan) => {
+      if (plan.id !== p.id || !plan.v2) return plan;
+      const demands = plan.v2.sections[part].demands;
+      const source = demands.find((d) => d.id === id),
+        target = demands.find((d) => d.id === targetId);
+      if (!source || !target) return plan;
+      const pool = (d: WorkspaceDemand) => d.poolId ?? "blue-a5";
+      const peers = demands
+        .filter((d) => !d.publishedAt && d.groupId === source.groupId && pool(d) === pool(source))
+        .sort((x, y) => (x.groupRank ?? Infinity) - (y.groupRank ?? Infinity));
+      const to = peers.indexOf(target);
+      if (to < 0 || !peers.includes(source)) return plan;
+      peers.splice(peers.indexOf(source), 1);
+      peers.splice(to, 0, source);
+      const ranks = new Map(peers.map((d, i) => [d.id, i + 1]));
+      return {
+        ...plan,
+        v2: {
+          ...plan.v2,
+          sections: {
+            ...plan.v2.sections,
+            [part]: {
+              ...plan.v2.sections[part],
+              demands: demands.map((d) => (ranks.has(d.id) ? { ...d, groupRank: ranks.get(d.id) } : d)),
+            },
+          },
+        },
+      };
+    }),
+  });
+  function rankMove(d: WorkspaceDemand, target: WorkspaceDemand) {
+    if (!ownRanking || busy || d === target) return;
+    if (rankOf(d) === undefined || rankOf(target) === undefined) return;
+    setError("");
+    void action("rank", { id: d.id, targetId: target.id }, undefined, withRank(d.id, target.id));
+  }
   function adjust(d: WorkspaceDemand, updates: object) {
     setError("");
     return action("adjust", { items: [{ id: d.id, ...updates }] });
@@ -513,11 +564,31 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
   const matchesGroup = (d: WorkspaceDemand) =>
     !filter || d.groupId === filter || result.live.get(d.id)?.some((b) => b.groupId === filter);
   const groupTasks = multi ? result.demands.filter(matchesGroup) : [];
+  // A group ranks its own tasks for the coordinator to read, so the column only
+  // means anything inside one group's list. Cross-group rows carried in by shared
+  // machines, and published tasks, have no number of their own.
+  const showRank = multi && !!filter;
+  // Weeks filed before ranking existed carry no number, so the column falls back to
+  // submission order — the same order the server renumbers them into on first use.
+  const ranks = new Map<string, number>();
+  if (showRank)
+    result.demands
+      .filter((d) => d.groupId === filter && !d.publishedAt)
+      .map((d, i) => ({ d, rank: d.groupRank ?? Number.MAX_SAFE_INTEGER, i }))
+      .sort((x, y) => x.rank - y.rank || x.i - y.i)
+      .forEach((x, i) => ranks.set(x.d.id, i + 1));
+  const rankOf = (d: WorkspaceDemand) => ranks.get(d.id);
+  const ownRanking = showRank && !tag && !admin && collecting && canEdit && filter === s.actor.groupId;
   // Filter only the reading list. Capacity, machine hours and publishing use the entire week.
   const rows = groupTasks
     .filter((d) => !tag || d.taskTags?.includes(tag))
     .map((d) => ({ d, times: result.times.filter((t) => d.slotIds.includes(t.id)) }))
-    .sort((a, b) => (a.times[0]?.startAt ?? "").localeCompare(b.times[0]?.startAt ?? ""));
+    .sort(
+      (a, b) =>
+        (showRank ? (rankOf(a.d) ?? Infinity) - (rankOf(b.d) ?? Infinity) : 0) ||
+        (a.times[0]?.startAt ?? "").localeCompare(b.times[0]?.startAt ?? ""),
+    );
+  const columns = 3 + Number(!collecting) + Number(canEdit) + Number(showRank) + Number(ownRanking);
   // Starring a task only changes priority on the board, not the reading order.
   const comparison = inspected
     ? result.demands
@@ -580,11 +651,15 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
         <table>
           <thead>
             <tr>
-              <th>高优</th>
+              {showRank && (
+                <th title="该组自己排的任务顺序，供协商参考，不影响机器分配">组内优先顺序</th>
+              )}
+              {!collecting && <th>高优</th>}
               <th>使用组 / 任务</th>
               <th>安排时段</th>
               <th>申请 / 协商</th>
               {canEdit && <th>操作</th>}
+              {ownRanking && <th aria-label="调整组内顺序" />}
             </tr>
           </thead>
           <tbody>
@@ -595,9 +670,48 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
               const minCount = Math.min(...counts),
                 maxCount = Math.max(0, ...counts);
               const locked = !!d.publishedAt || !canEdit;
+              const rank = rankOf(d),
+                drag = ownRanking && rank !== undefined;
               return (
-                <tr key={d.id}>
-                  <td>{priority(d)}</td>
+                <tr
+                  key={d.id}
+                  className={rankMark === d.id ? "wm-insert-before" : undefined}
+                  draggable={drag}
+                  onDragStart={(e) => {
+                    // Only the handle starts the gesture; the row itself stays selectable.
+                    if (rankGrip.current !== d.id) return e.preventDefault();
+                    rankGrip.current = null;
+                    rankDrag.current = { id: d.id, revision: s.revision };
+                    e.dataTransfer.setData("application/x-weekly-rank", d.id);
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(e) => {
+                    if (!rankDrag.current || rankDrag.current.id === d.id || rank === undefined) return;
+                    e.preventDefault();
+                    setRankMark((old) => (old === d.id ? old : d.id));
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                    setRankMark((old) => (old === d.id ? "" : old));
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = rankDrag.current;
+                    rankDrag.current = null;
+                    setRankMark("");
+                    if (!from || from.id === d.id || rank === undefined) return;
+                    if (from.revision !== s.revision) return setError("排期已更新，请重新拖动。");
+                    const source = rows.find((r) => r.d.id === from.id)?.d;
+                    if (source) rankMove(source, d);
+                  }}
+                  onDragEnd={() => {
+                    rankGrip.current = null;
+                    rankDrag.current = null;
+                    setRankMark("");
+                  }}
+                >
+                  {showRank && <td className="wm-rank">{rank ?? "—"}</td>}
+                  {!collecting && <td>{priority(d)}</td>}
                   <td className="wm-task">
                     <div className="wm-line">
                       <strong>{publishedGroups(d) || names(d.groupId)}</strong>
@@ -690,12 +804,40 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                       )}
                     </td>
                   )}
+                  {ownRanking && (
+                    <td className="wm-grip">
+                      {rank !== undefined && (
+                        <button
+                          className="wm-handle"
+                          disabled={busy}
+                          aria-label={"调整「" + d.title + "」在本组中的顺序"}
+                          title="按住拖动调整本组顺序，或用 Alt+↑ / Alt+↓"
+                          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                          onPointerDown={() => {
+                            rankGrip.current = d.id;
+                          }}
+                          onPointerUp={() => {
+                            rankGrip.current = null;
+                          }}
+                          onKeyDown={(e) => {
+                            if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+                            e.preventDefault();
+                            const peers = rows.filter((r) => rankOf(r.d) !== undefined);
+                            const target = peers[peers.findIndex((r) => r.d === d) + (e.key === "ArrowUp" ? -1 : 1)]?.d;
+                            if (target) rankMove(d, target);
+                          }}
+                        >
+                          <GripVertical size={16} />
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               );
             })}
             {!rows.length && (
               <tr>
-                <td colSpan={canEdit ? 5 : 4} className="wm-empty">
+                <td colSpan={columns} className="wm-empty">
                   {result.demands.length ? "没有符合筛选条件的任务" : "暂无多机任务"}
                 </td>
               </tr>
@@ -721,6 +863,8 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                     updateEdit(undefined);
                     inspect(undefined);
                     setPart(x);
+                    setFilter(x === "multi" ? ownRankGroup() : "");
+                    setTag("");
                     setError("");
                   }
                 }}
@@ -795,7 +939,7 @@ function Meeting({ state: s, plan: p, onAction: run, onDirty, busy, configure }:
                 {pools.map(id => {
                   const pending = sec.demands.filter(d => (d.poolId ?? "blue-a5") === id && !d.publishedAt).length;
                   return <button key={id} aria-pressed={id === poolId} disabled={busy} onClick={() => {
-                    setPool(id); inspect(undefined); setFilter(""); setTag(""); setError(""); setDropMark(undefined);
+                    setPool(id); inspect(undefined); setFilter(ownRankGroup()); setTag(""); setError(""); setDropMark(undefined);
                   }}>{weeklyPools[id]}{pending ? " · " + pending : ""}</button>;
                 })}
               </div>

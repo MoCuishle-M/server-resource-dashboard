@@ -175,6 +175,17 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     if (!admin && d.groupId !== actor.groupId) fail("只能修改本组需求", 403);
     return d;
   }
+  const poolOf = (d: WorkspaceDemand): MeetingPool => d.poolId ?? "blue-a5";
+  // A group's own ranking runs 1..n within one pool and covers only the tasks it
+  // can still change, so publishing or withdrawing one closes the gap it leaves.
+  function renumber(groupId: string, poolId: MeetingPool) {
+    const peers = sec.demands.filter((d) => !d.publishedAt && d.groupId === groupId && poolOf(d) === poolId);
+    peers
+      .sort((a, b) => (a.groupRank ?? Number.MAX_SAFE_INTEGER) - (b.groupRank ?? Number.MAX_SAFE_INTEGER))
+      .forEach((d, i) => {
+        d.groupRank = i + 1;
+      });
+  }
   let summary = "";
   switch (a.type) {
     case "weekly.meeting.negotiate": {
@@ -202,6 +213,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
     case "weekly.meeting.save": {
       if (!Array.isArray(a.items) || !a.items.length || a.items.length > 100) fail("请填写 1 至 100 条需求");
       const picking = a.manualResourceIds !== undefined || a.sharedResourceIds !== undefined || a.quantity !== undefined;
+      const touched = new Set<string>();
       if (picking) {
         negotiateOnly();
         if (multi || a.items.length !== 1) fail("请逐组编辑白天常态分配");
@@ -239,6 +251,8 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
           d.taskTags = list(v.taskTags ?? [], "任务标签");
           if (d.taskTags.some((t) => !(taskTags as readonly string[]).includes(t))) fail("任务标签无效");
           d.high = !!old?.high;
+          if (old?.groupRank !== undefined) d.groupRank = old.groupRank;
+          touched.add(groupId + "/" + poolId);
           if (old?.manualResourceIds) {
             if (old.desired !== desired || old.slotIds.join() !== slotIds.join())
               fail("请先在调整中恢复自动分配，再修改卡数或时段");
@@ -275,6 +289,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
         if (old) sec.demands[sec.demands.indexOf(old)] = d;
         else sec.demands.push(d);
       }
+      for (const key of touched) renumber(key.slice(0, key.lastIndexOf("/")), key.slice(key.lastIndexOf("/") + 1) as MeetingPool);
       summary = "保存 " + a.items.length + " 条需求";
       break;
     }
@@ -282,6 +297,7 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
       const d = editable(a.id);
       sec.demands = sec.demands.filter((x) => x !== d);
       sec.allocations = sec.allocations.filter((x) => x.demandId !== d.id);
+      if (multi) renumber(d.groupId, poolOf(d));
       if (!multi) w.meeting!.dayShares = w.meeting!.dayShares?.filter((x) => !x.groupIds.includes(d.groupId));
       summary = "撤回需求";
       break;
@@ -313,6 +329,28 @@ export function applyMeeting(s: State, actor: Actor, a: Action, now: string, hel
         sec.demands[i] = peers[j];
       });
       summary = "调整多机任务顺序";
+      break;
+    }
+    case "weekly.meeting.rank": {
+      if (!multi) fail("仅多机任务可调整组内顺序");
+      if (admin) fail("组内顺序由该组接口人排列", 403);
+      if (stage !== "collecting") fail("已进入协商，组内顺序已固定", 409);
+      const source = editable(a.id);
+      const target = editable(a.targetId);
+      if (source === target) fail("请选择不同的两项任务");
+      if (source.groupId !== target.groupId || poolOf(source) !== poolOf(target))
+        fail("只能在本组同一资源池内调整顺序");
+      renumber(source.groupId, poolOf(source));
+      const peers = sec.demands
+        .filter((d) => !d.publishedAt && d.groupId === source.groupId && poolOf(d) === poolOf(source))
+        .sort((x, y) => x.groupRank! - y.groupRank!);
+      const to = peers.indexOf(target);
+      peers.splice(peers.indexOf(source), 1);
+      peers.splice(to, 0, source);
+      peers.forEach((d, i) => {
+        d.groupRank = i + 1;
+      });
+      summary = "调整本组任务顺序";
       break;
     }
     case "weekly.meeting.adjust": {

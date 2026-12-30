@@ -162,6 +162,8 @@ export function publishMulti(s: State, p: WeeklyPlan, actor: Actor, now: string,
     const ids = assignments.get(d.id)!;
     d.publishedAt = now;
     d.negotiated ??= d.desired;
+    // The group's own ranking only guides negotiation; a published task no longer carries it.
+    delete d.groupRank;
     snapshot.demands.push(structuredClone(d));
     for (const slot of snapshot.slots.filter((t) => d.slotIds.includes(t.id))) {
       snapshot.allocations.push({ demandId: d.id, slotId: slot.id, resourceIds: ids.slice(), locked: true });

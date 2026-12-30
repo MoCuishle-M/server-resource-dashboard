@@ -1193,7 +1193,6 @@ export default function Dashboard({ demo = false }: { demo?: boolean }) {
                 {view === "npu-usage" && showNpuUsage && <NpuUsage state={s} demo={demo} />}
                 {view === "weekly" && canApply && weeklyView === "meeting" && <>
                   <WeeklyMeeting key={`${actor.userId}/${actor.role}/${actor.groupId}`} state={s} busy={busy} onAction={run} onDirty={setWeeklyDirty} openSchedule={() => navigate("schedule")} />
-                  {s.weeklyPlans.some(p => !p.v2 && !p.v3) && <button className="text-button" disabled={weeklyDirty} onClick={() => setWeeklyView("legacy")}>查看旧版历史</button>}
                 </>}
                 {view === "weekly" && !canApply && (
                   <section className="panel workspace-hub">

@@ -1778,3 +1778,58 @@ test("three manually co-assigned routine groups inherit one physical machine nex
   assert.equal(draft.required, 24);
   assert.equal(draft.shortage, 0);
 });
+
+test("a group ranks its own tasks, the numbers close up on every change and stop at publication", () => {
+  const s = meetingDemo(now, true);
+  const mine = (x: State) => multi(x).demands.filter((d) => d.groupId === "g1" && !d.publishedAt);
+  assert.deepEqual(mine(s).map((d) => d.groupRank), [1, 2]);
+  assert.deepEqual(
+    multi(s).demands.filter((d) => d.groupId === "g2").map((d) => d.groupRank),
+    [1, 2],
+  );
+
+  const item = { groupId: "g1", title: "新任务", operator: { name: "甲" }, desired: 2, slotIds: ["2-午间"] };
+  const added = act(s, "save", { items: [item] }, demoContact);
+  assert.deepEqual(mine(added).map((d) => d.groupRank), [1, 2, 3]);
+
+  const ids = mine(added).map((d) => d.id);
+  const order = preview(added).drafts.map((d) => d.id);
+  const moved = act(added, "rank", { id: ids[2], targetId: ids[0] }, demoContact);
+  assert.deepEqual(mine(moved).map((d) => d.groupRank), [2, 3, 1]);
+  // Advisory only: the allocation order is untouched by the group's own ranking.
+  assert.deepEqual(preview(moved).drafts.map((d) => d.id), order);
+  assert.deepEqual(
+    multi(moved).demands.filter((d) => d.groupId === "g2").map((d) => d.groupRank),
+    [1, 2],
+  );
+
+  const edited = act(moved, "save", { items: [{ ...mine(moved)[0], title: "改名" }] }, demoContact);
+  assert.deepEqual(mine(edited).map((d) => d.groupRank), [2, 3, 1]);
+
+  const dropped = act(edited, "remove", { id: mine(edited).find((d) => d.groupRank === 1)!.id }, demoContact);
+  assert.deepEqual(mine(dropped).map((d) => d.groupRank).toSorted(), [1, 2]);
+
+  const [first, second] = mine(dropped);
+  assert.throws(() => act(dropped, "rank", { id: first.id, targetId: second.id }), { status: 403 });
+  assert.throws(() => act(dropped, "rank", { id: first.id, targetId: first.id }, demoContact), /不同/);
+  const foreign = multi(dropped).demands.find((d) => d.groupId === "g2")!;
+  assert.throws(() => act(dropped, "rank", { id: first.id, targetId: foreign.id }, demoContact), { status: 403 });
+  assert.throws(
+    () => act(dropped, "rank", { section: "day", id: first.id, targetId: second.id }, demoContact),
+    /多机任务/,
+  );
+
+  const split = structuredClone(dropped);
+  multi(split).demands.find((d) => d.groupId === "g1")!.poolId = "green-a3-bare";
+  const pair = multi(split).demands.filter((d) => d.groupId === "g1");
+  assert.throws(() => act(split, "rank", { id: pair[0].id, targetId: pair[1].id }, demoContact), /资源池/);
+
+  const ready = act(dropped, "negotiate");
+  assert.throws(() => act(ready, "rank", { id: first.id, targetId: second.id }, demoContact), { status: 403 });
+  const live = [...preview(ready).assignments.keys()].find(
+    (id) => multi(ready).demands.find((d) => d.id === id)?.groupId === "g1",
+  )!;
+  const out = publish(ready, [live]);
+  assert.equal(multi(out).demands.find((d) => d.id === live)!.groupRank, undefined);
+  assert.ok(multi(out).published!.demands.every((d) => d.groupRank === undefined));
+});
